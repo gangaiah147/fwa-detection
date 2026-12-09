@@ -1,0 +1,28 @@
+{
+  "version": "0.1.0",
+  "peer": { "min_group_size": 5 },
+  "anomaly": { "contamination": 0.05, "min_signal": 0.5, "random_state": 42 },
+  "bands": { "high": 70, "medium": 40 },
+  "risk_score": {
+    "rule_weights": {
+      "R1_DUPLICATE_EXACT": 30,
+      "R1_DUPLICATE_ALTERED": 45,
+      "R2_UNBUNDLING": 30,
+      "R3_EM_UPCODING": 25,
+      "R4_IMPOSSIBLE_DAY": 45,
+      "R5_EXCLUDED_PROVIDER": 70,
+      "R6_SERVICE_AFTER_DEATH": 70,
+      "R7_MODIFIER_OVERUSE": 20,
+      "R8_AGE_SEX_MISMATCH": 35,
+      "P1_EXCESS_UNITS": 20
+    },
+    "anomaly_weight": 30
+  },
+  "category_map": {
+    "FRAUD": ["R1_DUPLICATE_ALTERED", "R4_IMPOSSIBLE_DAY", "R5_EXCLUDED_PROVIDER", "R6_SERVICE_AFTER_DEATH"],
+    "ABUSE": ["R2_UNBUNDLING", "R3_EM_UPCODING", "R7_MODIFIER_OVERUSE"],
+    "WASTE": ["R1_DUPLICATE_EXACT", "R8_AGE_SEX_MISMATCH", "P1_EXCESS_UNITS"]
+  },
+  "category_precedence": ["FRAUD", "ABUSE", "WASTE"],
+  "_note": "Starter values for training. Teams tune and justify them on Days 4 and 8."
+}
