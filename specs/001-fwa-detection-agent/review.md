@@ -58,7 +58,25 @@ One row per finding. Source = Code Review Agent or Human.
 
 | Date | PR / task | Source | Severity | File:line | Finding | Real bug? | Resolution |
 |---|---|---|---|---|---|---|---|
-| | | | | | | | |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Blocker | src/fwa_agent/generate.py | R3/R7 planted outliers not tied to config z thresholds; clean providers crossed them (25 clean outliers over 30 seeds), so eval labels were wrong for peer rules | | Fixed: `_peer_problems` recomputes peer z (plan.md s5) and retries derived seeds; clean shares evenly spaced; 30/30 seeds pass first attempt at both sizes |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Blocker | pyproject.toml | `jsonschema` used by contract tests but not in dev extras | | Fixed: added `jsonschema>=4.18` |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | First visits of planted P1 frequency series labelled P1 but undetectable | | Fixed: series lines labelled only when frequency z >= threshold |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | R1 altered duplicates changing units also trip P1 (z 6 to 15) | | Fixed: alter billed amount or a modifier R7 does not watch |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Settings check used settings, not the loaded reference | | Fixed: `_check_inputs` counts providers in the reference |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | R2 planting read `modifier_allowed` from a code constant | | Fixed: `_plantable_pairs` reads the CSV |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Empty reference tables raised ZeroDivisionError / StopIteration | | Fixed: ValueError with a reason |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/models.py | `RuleHit.to_dict` could emit an empty reason (schema minLength 1, Article III) | | Fixed: raises ValueError |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | tests/unit/test_generate_claims.py | Peer-rule generator tests too loose (one seed, no clean-provider check) | | Fixed by Test Writer Agent: tests/unit/test_generate_peer_ground_truth.py, 5 seeds plus default settings |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | spec.md FR-004 | Peer z formula (leave-one-out, ddof) not stated in the spec, only in plan.md | | Open: decide with C4 in the CL review |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Nice to have | src/fwa_agent/generate.py | Unused `bypass`, missing return hint, CLI args ignored by `reference` | | Fixed |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Nice to have | src/fwa_agent/generate.py | Generator is dev tooling inside the runtime package; `_ClaimBuilder` is large; birth date drift; mutable AgentResult | | Open, deferred |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Nice to have | tests/* | 3 ruff SIM102 in tests; oversize file also exceeds max_lines | | Open, Test Writer Agent |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Re-review: R5 lines could land after the member's death (27 lines over 200 seeds), overlapping R6 | | Fixed: R5 placement requires member alive; 60-seed test |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Re-review: P1 frequency outlier could silently vanish on untested seeds | | Fixed: missing outlier is a peer problem, so the retry fires; 60-seed test |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Re-review: line-level peers did not require peer.min_group_size providers (AC-004-1) | | Fixed in `_line_z` |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Should fix | src/fwa_agent/generate.py | Re-review: StopIteration / RuntimeError paths without a reason; retry loop untested | | Fixed: ValueError with reason or hint; retry determinism test added |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Nice to have | src/fwa_agent/generate.py | Re-review Day 8 flag: clean data is separable by construction (fixed line counts, evenly spaced shares, no repeat visits), so eval metrics measure correctness, not detection quality | | Open: add a noisy generator profile for Day 8 and report metrics per profile |
+| 2026-12-10 | T010-T013, T022b | Code Review Agent | Nice to have | src/fwa_agent/generate.py | Re-review: redundant settings.providers_per_specialty check; no altered duplicate changes units | | Open, minor |
 
 ## 4. Day 8 comparison
 

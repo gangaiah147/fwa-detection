@@ -1,0 +1,3 @@
+claim_id,line_no,member_id,provider_id,dos,cpt,billed_amount,modifier,units,minutes
+C-111001,1,M-900001,P-2001,2025-04-10,99213,120.00,,1,0
+C-111002,1,M-900001,P-2001,2025-04-11,99213,120.00,,1,0

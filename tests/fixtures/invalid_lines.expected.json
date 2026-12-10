@@ -1,0 +1,38 @@
+{
+  "as_of_date": "2026-12-10",
+  "note": "Synthetic. Keys are claim_id:line_no. Run validation with as_of_date above. For DUPLICATE_LINE_KEY the first occurrence of the key is valid and the reason applies to the second and later occurrences (AC-002-4).",
+  "rejections": {
+    "C-190001:1": "MISSING_FIELD:member_id",
+    "C-190002:1": "MISSING_FIELD:billed_amount",
+    "C-190003:1": "MISSING_FIELD:dos",
+    "C-190004:1": "MISSING_FIELD:cpt",
+    "C-190005:1": "INVALID_VALUE:billed_amount",
+    "C-190006:1": "FUTURE_DOS",
+    "C-190007:1": "UNKNOWN_REFERENCE:member_id",
+    "C-190008:1": "UNKNOWN_REFERENCE:provider_id",
+    "C-190009:1": "DUPLICATE_LINE_KEY",
+    "C-190010:2": "INCONSISTENT_CLAIM:member_id",
+    "C-190010:3": "INCONSISTENT_CLAIM:provider_id",
+    "C-190011:1": "MISSING_FIELD:member_id",
+    "C-190011:3": "INCONSISTENT_CLAIM:member_id",
+    "C-190012:1": "INVALID_VALUE:billed_amount",
+    "C-190012:2": "FUTURE_DOS"
+  },
+  "valid": [
+    "C-190006:2",
+    "C-190009:1",
+    "C-190009:2",
+    "C-190010:1",
+    "C-190011:2"
+  ],
+  "claims_without_result": [
+    "C-190001",
+    "C-190002",
+    "C-190003",
+    "C-190004",
+    "C-190005",
+    "C-190007",
+    "C-190008",
+    "C-190012"
+  ]
+}

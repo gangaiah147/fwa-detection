@@ -1,6 +1,6 @@
 # Tasks: FWA Detection Agent
 
-Feature 001. Each task cites requirement IDs in [spec.md](spec.md) and files in [plan.md](plan.md). `[P]` = can run in parallel with other `[P]` tasks in the same phase. Status: `[ ]` todo, `[~]` in progress, `[x]` done. `CL-xx` = depends on that clarification being Accepted.
+Feature 001. Each task cites requirement IDs in [spec.md](spec.md) and files in [plan.md](plan.md). `[P]` = can run in parallel with other `[P]` tasks in the same phase. Status: `[ ]` todo, `[~]` in progress or built and awaiting human approval, `[x]` done. `CL-xx` = depends on that clarification being Accepted.
 
 For every implementation task:
 1. **Test Writer Agent** writes failing tests for the listed ACs (`tests/` only).
@@ -18,16 +18,16 @@ For every implementation task:
 - [ ] T006 Team writes `docs/day1/ai-usage-rules.md` sign-off
 
 ## Phase 1: Data (Day 2)
-- [ ] T010 Synthetic claim, provider and member schemas matching [data-model.md](data-model.md) 1.1 and 1.2 (FR-001)
-- [ ] T011 Generator with planted schemes for every rule (R1 to R8, P1), `fraud_label` and `scheme` written to the eval table only (NFR-006, QG-001)
-- [ ] T012 [P] Synthetic reference CSVs under `data/reference/` plus `data/reference/README.md` (FR-R2, FR-R5, FR-R8)
-- [ ] T013 [P] Small synthetic fixtures in `tests/fixtures/`: one claim file per rule (hit and near-miss), one invalid-lines file, one oversize-file generator (AC-001-2, AC-002-1 to AC-002-4)
+- [~] T010 Synthetic claim, provider and member schemas matching [data-model.md](data-model.md) 1.1 and 1.2 (FR-001)
+- [~] T011 Generator with planted schemes for every rule (R1 to R8, P1), `fraud_label` and `scheme` written to the eval table only (NFR-006, QG-001)
+- [~] T012 [P] Synthetic reference CSVs under `data/reference/` plus `data/reference/README.md` (FR-R2, FR-R5, FR-R8)
+- [~] T013 [P] Small synthetic fixtures in `tests/fixtures/`: one claim file per rule (hit and near-miss), one invalid-lines file, one oversize-file generator (AC-001-2, AC-002-1 to AC-002-4)
 
 ## Phase 2: Spec and plan (Days 3 to 4)
 - [~] T020 Resolve every clarification: reviewer marks CL-01 to CL-13 Accepted or Changed in spec section 11, then removes the `[PROPOSED]` tags
 - [x] T021 Acceptance criteria per rule R1 to R8 and P1 (FR-R1 to FR-P1) (drafted 2026-12-10, pending review)
 - [x] T022 JSON Schema for output contract ([contracts/agent-result.schema.json](contracts/agent-result.schema.json))
-- [ ] T022b Update `models.py` types to data-model.md section 3 and the smoke test field set; contract test validates `AgentResult.to_dict()` against the schema (section 6)
+- [~] T022b Update `models.py` types to data-model.md section 3 and the smoke test field set; contract test validates `AgentResult.to_dict()` against the schema (section 6)
 - [~] T023 ADR-0002 rule-based agent, no LLM (drafted, pending acceptance)
 - [x] T024 Agent pipeline sequence diagram ([plan.md](plan.md) section 4)
 - [~] T025 ADR-0003 configurable thresholds, score formula and rule-hit floor (drafted, pending acceptance)
