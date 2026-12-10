@@ -44,3 +44,28 @@ def fixtures_dir() -> Path:
 @pytest.fixture(scope="session")
 def contracts_dir() -> Path:
     return CONTRACTS_DIR
+
+
+@pytest.fixture(scope="session")
+def fixture_config(config) -> dict:
+    """Config copy whose reference-table paths point at tests/fixtures/reference (thresholds unchanged)."""
+    from fwa_test_support import fixture_reference_config
+
+    return fixture_reference_config(config)
+
+
+@pytest.fixture(scope="session")
+def fixture_reference(fixture_config):
+    """tests/fixtures/reference loaded through fwa_agent.reference (T028). Fails with ImportError until built."""
+    from fwa_agent.reference import load_reference
+
+    return load_reference(fixture_config, root=ROOT)
+
+
+@pytest.fixture(scope="session")
+def agent_result_validator(contracts_dir):
+    from jsonschema import Draft202012Validator
+
+    with open(contracts_dir / "agent-result.schema.json", encoding="utf-8") as f:
+        schema = json.load(f)
+    return Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
