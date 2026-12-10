@@ -45,7 +45,7 @@ Dependency change: add `jsonschema>=4.21` to the `dev` extra in `pyproject.toml`
 
 ```
 src/fwa_agent/
-  config.py          # load + validate thresholds.json (AC-NFR-003-2, AC-CAT-4, anomaly_weight < bands.high)
+  config.py          # load + validate thresholds.json (AC-NFR-003-2, AC-CAT-4, anomaly_weight < bands.high, contamination "auto" or 0 < x <= 0.5)
   models.py          # ClaimLine, Rejection, RuleHit, PeerComparison, ScoreBreakdown, AgentResult, RunContext
   store.py           # SQLite access: claim_lines, results, queue, decisions (parameterized SQL only)
   audit.py           # append-only JSONL writer (NFR-008)
@@ -86,7 +86,7 @@ tests/
   evals/             # Day 8 detection eval on generated data
 ```
 
-The Day 1 `RuleHit.reason` field is replaced by structured fields; the sentence is built in step 8. `tests/test_smoke.py::test_result_serializes_to_output_contract` must be updated in T022b because the field set grows.
+The Day 1 `RuleHit.reason` string stays, now beside structured fields: rules fill `figures`, threshold key and value, and step 8 fills `reason` from the rule's template. `tests/test_smoke.py::test_result_serializes_to_output_contract` must be updated in T022b because the field set grows.
 
 ## 4. Pipeline design
 
@@ -114,7 +114,7 @@ sequenceDiagram
   end
   IN-->>P: valid lines + rejections
   P->>L: REJECTED_LINE per rejection
-  P->>ST: insert valid lines (source = run_id)
+  P->>ST: insert new valid lines (identical resubmissions skipped, AC-002-7)
   P->>POP: build(store lines) -> population, population_id
   P->>R: evaluate claim rules on batch claims
   P->>PE: provider features, z-scores, peer rules
@@ -134,6 +134,8 @@ MCP path (`score_claim`): open store read-only, build population from store only
 
 - Leave-one-out z: `z = (x_p - mean(x_peers)) / std(x_peers)` with population std (ddof=0) over peers excluding p. Status `ZERO_VARIANCE` when std is 0.
 - Anomaly percentile: rank of `-score_samples` among providers, `(rank - 1) / (n - 1)`, n >= 2; a single provider gets 0.
+- Outlier call: `is_outlier = predict(x) == -1` with `contamination` from config (0.2.0: "auto", the fixed offset from the original Isolation Forest paper, so no provider is an outlier merely by ranking first). Anomaly points need both `is_outlier` and percentile >= `min_signal`.
+- Suppression: with no rule hit, anomaly points below `bands.medium` are set to 0 and `anomaly_suppressed` recorded, so LOW always scores 0 (AC-006-2).
 - Risk score: spec AC-006-3. Rounding: Python `round` (banker's) is not used; use `int(Decimal(x).quantize(0, ROUND_HALF_UP))` so 42.5 becomes 43.
 - amount_at_risk: sum of `billed_amount` over the union of `line_nos` across hits.
 

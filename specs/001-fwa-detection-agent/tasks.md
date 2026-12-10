@@ -36,6 +36,7 @@ For every implementation task:
 - [ ] T026 `config.py`: load and validate config; refuse to start on missing key, wrong type, rule in weights but not in `rules` or `category_map`, or `anomaly_weight >= bands.high` (AC-NFR-003-2, AC-CAT-4, AC-007-5)
 - [ ] T027 `rules/base.py` and registry: RULE_ID, REQUIREMENT_ID, VERSION, STEP; disabled rules skipped and absent from `rule_versions` (AC-003-4, AC-010-1, CL-04, CL-08)
 - [ ] T028 `reference.py` loaders for the five reference tables (FR-002, FR-R2, FR-R5, FR-R8)
+- [ ] T050b `store.py`, `audit.py` and `population.py`: SQLite tables with immutable `claim_lines`, append-only audit, `population_id` (AC-002-7, AC-009-1, AC-010-3, NFR-008; CL-03). Moved from Phase 6: R1 and R4 need the scoring population.
 
 ## Phase 4: Claim-level rules (Day 5, step 3)
 Each rule task covers its own ACs plus AC-003-1, AC-003-2, AC-003-3 and AC-003-5 for that rule.
@@ -51,16 +52,15 @@ Each rule task covers its own ACs plus AC-003-1, AC-003-2, AC-003-3 and AC-003-5
 - [ ] T040 MCP server with `run_fwa_agent(claim_id, as_of_date)`: read-only store, call log, no step 9 ([contracts/mcp-tools.md](contracts/mcp-tools.md); AC-012-1 to AC-012-4; CL-10)
 
 ## Phase 6: Pipeline (Day 7)
-- [ ] T050 Step 1 intake and step 2 validate (FR-001, FR-002; AC-001-2, AC-001-3, AC-002-1 to AC-002-5, AC-NFR-007-1; CL-01, CL-02)
-- [ ] T050b `store.py`, `audit.py` and `population.py`: SQLite tables, append-only audit, `population_id` (AC-009-1, AC-010-3, NFR-008; CL-03)
+- [ ] T050 Step 1 intake and step 2 validate (FR-001, FR-002; AC-001-2, AC-001-3, AC-002-1 to AC-002-7, AC-NFR-007-1; CL-01, CL-02)
 - [ ] T051 Step 4 provider features and leave-one-out peer z-scores (FR-004; AC-004-1 to AC-004-3)
 - [ ] T051a [P] R3 E/M upcoding as a peer rule (AC-R3-1 to AC-R3-4)
 - [ ] T051b [P] R7 modifier overuse as a peer rule (AC-R7-1 to AC-R7-3)
 - [ ] T051c [P] P1 excess units or frequency as a peer rule (AC-P1-1 to AC-P1-3; CL-03)
-- [ ] T052 Step 5 Isolation Forest to percentile (FR-005; AC-005-1, AC-005-2; CL-06)
+- [ ] T052 Step 5 Isolation Forest to percentile and outlier call (FR-005; AC-005-1, AC-005-2; CL-06)
 - [ ] T053 Step 6 risk score with breakdown and rule-hit floor (FR-006; AC-006-1 to AC-006-4; CL-06, CL-07)
 - [ ] T054 Step 7 classify with category mapping and precedence (FR-007; AC-007-1 to AC-007-5, AC-CAT-1 to AC-CAT-3; CL-09)
-- [ ] T055 Step 8 explain with per-rule templates (FR-008; AC-008-1 to AC-008-3)
+- [ ] T055 Step 8 explain: per-rule `reason` templates, summary built from reasons (FR-008; AC-003-2, AC-008-1 to AC-008-3)
 - [ ] T056 Step 9 queue upsert and RESULT audit (FR-009; AC-009-1 to AC-009-5)
 - [ ] T057 `pipeline.run` end to end on fixtures; one result per claim; reproducible rerun (US-01; AC-001-1, AC-010-1, AC-010-2, AC-NFR-003-1, AC-NFR-004-1, AC-NFR-006-1)
 
@@ -77,7 +77,7 @@ Each rule task covers its own ACs plus AC-003-1, AC-003-2, AC-003-3 and AC-003-5
 ## Dependencies
 
 ```
-T010-T013 -> T026-T028 -> T030..T037 [P]
+T010-T013 -> T022b -> T026-T028, T050b -> T030..T037 [P]
 T050b -> T051 -> T051a, T051b, T051c [P] -> T052 -> T053 -> T054 -> T055 -> T056 -> T057
 T057 -> T040, T060 -> T061, T062 -> T070 -> T071 -> T072
 T020 must close each CL before the tasks tagged with it start.

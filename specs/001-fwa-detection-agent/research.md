@@ -47,9 +47,16 @@ anomaly_weight = 50
 
 Effects: the bottom 95% of providers add 0 points; anomaly alone reaches MEDIUM at p >= 0.99 and can never reach HIGH (50 < 70). That keeps an unexplained ML signal at "review", not "investigate" (Article II), and makes AC-CAT-2 reachable.
 
+Two refinements from `/speckit-analyze`:
+
+- **Percentile alone is relative (finding C3).** The top-ranked provider always has p = 1.0, so it would be queued in every population however normal it is. A numeric `contamination` does not help: it also marks a fixed share as outliers. Points therefore also need `is_outlier` from `predict` with `contamination` "auto", which uses the fixed offset from the original Isolation Forest paper, an absolute cutoff. When no provider is a real outlier, no anomaly points are awarded.
+- **LOW must mean no signal (finding D1, Article I).** Without suppression, a claim with no rule hit and p between 0.95 and 0.99 scored 1 to 39 points and was LOW while carrying a signal. With no rule hit, anomaly points below `bands.medium` are set to 0 and `anomaly_suppressed` is recorded. Every LOW result has score 0. The raw percentile stays visible in `anomaly.percentile` for audit.
+
 Provider features for the model are the same features used in peer comparison (see [data-model.md](data-model.md) section 4). `fraud_label` and `scheme` are never features (NFR-006).
 
 ## R-07 Can a rule hit end in LOW (CL-07)
+
+Together with the R-06 suppression, this gives one invariant: LOW if and only if risk score is 0, no rule fired and no anomaly signal reached review.
 
 | Option | Effect |
 |---|---|

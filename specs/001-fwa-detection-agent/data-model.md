@@ -39,7 +39,7 @@ Same columns as 1.1, produced by the Day 2 generator. Loaded once into the claim
 
 | Table | Key | Columns | Written by |
 |---|---|---|---|
-| claim_lines | (claim_id, line_no) | Fields of 1.1 except fraud_label, scheme; plus `source` (HISTORY or run_id), `ingested_seq` | Intake (valid lines only) |
+| claim_lines | (claim_id, line_no) | Fields of 1.1 except fraud_label, scheme; plus `source` (HISTORY or run_id), `ingested_seq` | Intake (new valid lines only). Rows are immutable: never updated or deleted (AC-002-7). |
 | results | run_id, claim_id | Full result JSON, risk_score, decision, likely_category | Step 9 |
 | queue | claim_id (one open entry per claim) | run_id, risk_score, amount_at_risk, status (OPEN, CLOSED), opened_at, updated_at | Step 9, decisions |
 | decisions | id | claim_id, run_id, investigator_id, decision, note, decided_at | Investigator API |
@@ -52,11 +52,12 @@ There is no payment-status column in any table (Article I).
 | Type | Fields | Notes |
 |---|---|---|
 | ClaimLine | claim_id, line_no, member_id, provider_id, dos, cpt, billed_amount, modifier, units, minutes | Frozen dataclass. Adds `line_no` to the Day 1 type. |
-| Rejection | claim_id, line_no, reason | Reason codes: `MISSING_FIELD:<name>`, `INVALID_VALUE:<name>`, `FUTURE_DOS`, `UNKNOWN_REFERENCE:<field>`, `DUPLICATE_LINE_KEY` |
-| RuleHit | rule_id, requirement_id, rule_version, claim_id, line_nos, figures, threshold_key, threshold_value, amount_at_risk | Replaces the Day 1 `reason` field; the reason sentence is built in step 8 |
+| Rejection | claim_id, line_no, reason | Reason codes: `MISSING_FIELD:<name>`, `INVALID_VALUE:<name>`, `FUTURE_DOS`, `UNKNOWN_REFERENCE:<field>`, `DUPLICATE_LINE_KEY`, `INCONSISTENT_CLAIM:<field>`, `CONFLICTING_RESUBMISSION` |
+| RuleHit | rule_id, requirement_id, rule_version, claim_id, line_nos, figures, threshold_key, threshold_value, reason, amount_at_risk | `reason` is one sentence filled in step 8 from the rule's template using `figures` and the threshold (CLAUDE.md hard rule, Article III) |
 | FeatureComparison | value, peer_mean, peer_std, z, status (OK, ZERO_VARIANCE, LOW_VOLUME) | |
 | PeerComparison | provider_id, specialty, peer_group_size, status (OK, INSUFFICIENT_PEERS), features: dict[str, FeatureComparison] | |
-| ScoreBreakdown | rule_points, anomaly_points, floor_applied | |
+| AnomalyResult | percentile, is_outlier | `is_outlier` from `IsolationForest.predict` with `contamination` from config |
+| ScoreBreakdown | rule_points, anomaly_points, floor_applied, anomaly_suppressed | |
 | AgentResult | fields of the output contract | `to_dict()` must validate against [contracts/agent-result.schema.json](contracts/agent-result.schema.json) |
 | RunContext | run_id, as_of_date, config, config_version, population_id | Passed through every step |
 | InvestigatorDecision (enum) | CONFIRMED, NOT_FRAUD, NEEDS_MORE_INFO | |

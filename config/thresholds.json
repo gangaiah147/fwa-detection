@@ -8,7 +8,7 @@
   },
   "runtime": { "audit_log": "logs/audit.jsonl", "mcp_log": "logs/mcp_calls.jsonl", "database": "data/runtime/fwa.db" },
   "peer": { "min_group_size": 5 },
-  "anomaly": { "contamination": 0.05, "min_signal": 0.95, "random_state": 42, "n_estimators": 200 },
+  "anomaly": { "contamination": "auto", "min_signal": 0.95, "random_state": 42, "n_estimators": 200 },
   "bands": { "high": 70, "medium": 40 },
   "risk_score": {
     "rule_weights": {
@@ -71,5 +71,5 @@
     "WASTE": ["R1_DUPLICATE_EXACT", "R8_AGE_SEX_MISMATCH", "P1_EXCESS_UNITS"]
   },
   "category_precedence": ["FRAUD", "ABUSE", "WASTE"],
-  "_note": "Starter values for training. 0.2.0 adds rule keys (CL-05) and rescales the anomaly score (CL-06). Teams tune and justify them on Day 8."
+  "_note": "Starter values for training. 0.2.0 adds rule keys (CL-05) and rescales the anomaly score and gates it on the model's outlier call (CL-06). Teams tune and justify them on Day 8."
 }

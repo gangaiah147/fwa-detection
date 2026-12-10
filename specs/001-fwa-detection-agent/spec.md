@@ -58,10 +58,12 @@ Intake and validation
 - AC-002-3: When member_id is not in the member reference file or provider_id is not in the provider reference file, the system shall reject the line with reason `UNKNOWN_REFERENCE:<field>`.
 - AC-002-4: When two lines in one file share the same `claim_id` and `line_no`, the system shall reject the second and later ones with reason `DUPLICATE_LINE_KEY`. (This is a data error, not rule R1.)
 - AC-002-5: When every line of a claim is rejected, the system shall produce no result for that claim and shall write an audit entry for each rejected line.
+- AC-002-6: When a line's member_id or provider_id differs from that of the claim's lowest-numbered line that passed AC-002-1 to AC-002-4, the system shall reject the line with reason `INCONSISTENT_CLAIM:<field>`. A claim has one member and one provider.
+- AC-002-7: Stored claim lines are immutable. When a line's `claim_id` and `line_no` already exist in the claims store with identical field values, the system shall not store it again and shall rescore the claim (the population does not change). When they exist with any different field value, the system shall reject the line with reason `CONFLICTING_RESUBMISSION`. A corrected claim is submitted under a new claim_id.
 
 Rules (common to every rule in section 4)
 - AC-003-1: When a rule fires, the result shall list the rule ID in `rules_fired` and its figures in `summary`.
-- AC-003-2: When a rule fires, the result shall include a rule hit carrying the rule ID, the requirement ID that defines the rule (for example `FR-R3`), the rule version, the line numbers it applies to, the figures that triggered it, the config key of the threshold crossed and that threshold's value. (Constitution Article III.) `[PROPOSED CL-04]`
+- AC-003-2: When a rule fires, the result shall include a rule hit carrying the rule ID, the requirement ID that defines the rule (for example `FR-R3`), the rule version, the line numbers it applies to, the figures that triggered it, the config key of the threshold crossed, that threshold's value, and a one-sentence `reason` built from the rule's template that states the figures and the threshold. (Constitution Article III.) `[PROPOSED CL-04]`
 - AC-003-3: When a rule's threshold is applied, its value shall be read from a key under `rules.<RULE_ID>` in `config/thresholds.json`. The keys are listed in section 4. `[PROPOSED CL-05]`
 - AC-003-4: When a rule has `enabled: false` in config, the system shall not run it, and the result shall not list it in `rule_versions`.
 - AC-003-5: When the same rule fires on several lines of one claim, the result shall list the rule once in `rules_fired` with one rule hit naming all those lines.
@@ -72,14 +74,14 @@ Peers
 - AC-004-3: When the peer standard deviation of a feature is 0, the system shall record that feature's z-score as null with status `ZERO_VARIANCE`, and no peer rule shall fire on that feature.
 
 Anomaly
-- AC-005-1: When the anomaly model runs, the result shall include the provider's anomaly percentile, a number from 0 to 1 where 1 is the most anomalous provider in the scoring population. `[PROPOSED CL-06]`
+- AC-005-1: When the anomaly model runs, the result shall include the provider's anomaly percentile, a number from 0 to 1 where 1 is the most anomalous provider in the scoring population, and `is_outlier`, whether the model classes the provider as an outlier under `anomaly.contamination`. `[PROPOSED CL-06]`
 - AC-005-2: When the model is run twice on the same population with the same `anomaly.random_state`, the system shall produce the same anomaly percentile for every provider.
 
 Risk score
 - AC-006-1: The risk score shall be an integer from 0 to 100 inclusive for every result.
-- AC-006-2: When no rule fires and the anomaly percentile is below `anomaly.min_signal`, the risk score shall be 0. `[PROPOSED CL-06]`
-- AC-006-3: The risk score shall equal `min(100, round(rule_points + anomaly_points))`, where `rule_points` is the sum of `risk_score.rule_weights` for the distinct rules fired and `anomaly_points` is `risk_score.anomaly_weight * (p - anomaly.min_signal) / (1 - anomaly.min_signal)` when the anomaly percentile p is at least `anomaly.min_signal`, else 0. When at least one rule fires, the score shall then be raised to `bands.medium` if it is lower. `[PROPOSED CL-06, CL-07]`
-- AC-006-4: The result shall include a `score_breakdown` with `rule_points`, `anomaly_points` and `floor_applied` (true when the AC-006-3 floor raised the score).
+- AC-006-2: When no rule fires and the anomaly points (AC-006-3) are below `bands.medium`, the risk score shall be 0 and `score_breakdown.anomaly_suppressed` shall be true. A LOW result therefore always has risk score 0 and carries no signal (Article I). `[PROPOSED CL-06, CL-07]`
+- AC-006-3: The risk score shall equal `min(100, rule_points + anomaly_points)` rounded half up to an integer, where `rule_points` is the sum of `risk_score.rule_weights` for the distinct rules fired and `anomaly_points` is `risk_score.anomaly_weight * (p - anomaly.min_signal) / (1 - anomaly.min_signal)` when the anomaly percentile p is at least `anomaly.min_signal` and `is_outlier` is true, else 0. When at least one rule fires, the score shall then be raised to `bands.medium` if it is lower. When no rule fires, AC-006-2 applies. `[PROPOSED CL-06, CL-07]`
+- AC-006-4: The result shall include a `score_breakdown` with `rule_points`, `anomaly_points` (after any suppression), `floor_applied` (true when the AC-006-3 floor raised the score) and `anomaly_suppressed` (true when AC-006-2 set non-zero anomaly points to 0).
 
 Classify
 - AC-007-1: When risk_score >= `bands.high`, decision shall be `HIGH_RISK_INVESTIGATE`.
@@ -89,7 +91,7 @@ Classify
 - AC-007-5: When no rule fires, the decision shall not be `HIGH_RISK_INVESTIGATE`. The anomaly score alone sends a claim to review, never to investigation. (Config invariant: `risk_score.anomaly_weight` < `bands.high`.) `[PROPOSED CL-06]`
 
 Explain
-- AC-008-1: Every summary shall name each rule fired, the provider vs peer figure where one exists, the threshold crossed, and the amount at risk.
+- AC-008-1: Every summary shall consist of the `reason` of each rule hit, then the anomaly statement (AC-008-3) where one applies, then the amount at risk. Each reason names the rule, the provider vs peer figure where one exists, and the threshold crossed.
 - AC-008-2: When no rule fires and the decision is LOW, the summary shall state that no signal was found, and shall not use the words "approved", "clean claim" or "valid claim". (Article I: LOW means no signal found.)
 - AC-008-3: When the anomaly score contributes points, the summary shall state the anomaly percentile and the points it added.
 
@@ -123,7 +125,7 @@ Versioning
 Every rule, P1 included, shall appear in the detection eval (Constitution Article VII). All reference tables are synthetic and live under `data/reference/` (see [data-model.md](data-model.md)). The exclusion list, pair table and procedure table are invented for training and do not reproduce any real list.
 
 ### FR-R1: Duplicates (R1_DUPLICATE_EXACT, R1_DUPLICATE_ALTERED)
-The system shall flag a line that repeats a line already in the scoring population. The first occurrence (history first, then file order) is the original and is not flagged.
+The system shall flag a line that repeats a line already in the scoring population. The first occurrence (history first, then file order) is the original and is not flagged. A line is never compared with itself (same claim_id and line_no); an identical resubmission is handled by AC-002-7, not R1.
 
 Config keys: `rules.R1_DUPLICATE_EXACT.match_fields`, `rules.R1_DUPLICATE_ALTERED.match_fields`, `rules.R1_DUPLICATE_ALTERED.changed_fields`.
 
@@ -231,6 +233,7 @@ Every result shall validate against [contracts/agent-result.schema.json](contrac
       "figures": { "provider_share": 0.62, "peer_mean_share": 0.18, "z": 4.1 },
       "threshold_key": "rules.R3_EM_UPCODING.z_threshold",
       "threshold_value": 3.0,
+      "reason": "R3_EM_UPCODING: provider P-221 billed 99214 or 99215 on 62% of E/M lines vs 18% peer average (z = 4.1, threshold 3.0).",
       "amount_at_risk": 287.50
     },
     {
@@ -241,6 +244,7 @@ Every result shall validate against [contracts/agent-result.schema.json](contrac
       "figures": { "modifier": "25", "provider_rate": 0.41, "peer_mean_rate": 0.09, "z": 3.6 },
       "threshold_key": "rules.R7_MODIFIER_OVERUSE.z_threshold",
       "threshold_value": 3.0,
+      "reason": "R7_MODIFIER_OVERUSE: modifier 25 on 41% of lines vs 9% peer average (z = 3.6, threshold 3.0).",
       "amount_at_risk": 412.50
     }
   ],
@@ -253,9 +257,9 @@ Every result shall validate against [contracts/agent-result.schema.json](contrac
       "em_high_share": { "value": 0.62, "peer_mean": 0.18, "peer_std": 0.107, "z": 4.1, "status": "OK" }
     }
   },
-  "anomaly": { "percentile": 0.992 },
-  "score_breakdown": { "rule_points": 45, "anomaly_points": 42.0, "floor_applied": false },
-  "summary": "Provider P-221 billed 99214 or 99215 on 62% of E/M lines vs 18% peer average (z = 4.1, threshold 3.0). Modifier 25 rate 41% vs 9% peers (z = 3.6, threshold 3.0). Anomaly percentile 0.992 added 42 points. Amount at risk $412.50.",
+  "anomaly": { "percentile": 0.992, "is_outlier": true },
+  "score_breakdown": { "rule_points": 45, "anomaly_points": 42.0, "floor_applied": false, "anomaly_suppressed": false },
+  "summary": "R3_EM_UPCODING: provider P-221 billed 99214 or 99215 on 62% of E/M lines vs 18% peer average (z = 4.1, threshold 3.0). R7_MODIFIER_OVERUSE: modifier 25 on 41% of lines vs 9% peer average (z = 3.6, threshold 3.0). Anomaly percentile 0.992 (model outlier) added 42 points. Amount at risk $412.50.",
   "amount_at_risk": 412.50,
   "rule_versions": { "R3_EM_UPCODING": "1.0.0", "R7_MODIFIER_OVERUSE": "1.0.0" },
   "config_version": "0.2.0",
@@ -275,9 +279,9 @@ The example is abridged: `rule_versions` lists every enabled rule in a real resu
 | decision | enum HIGH_RISK_INVESTIGATE, MEDIUM_RISK_REVIEW, LOW_RISK_CLEAN | Required |
 | likely_category | enum FRAUD, WASTE, ABUSE, UNCLASSIFIED_ANOMALY, NONE | Required |
 | rules_fired | array of rule IDs, no repeats | Empty when none fired |
-| rule_hits | array of rule hit objects (AC-003-2) | One entry per rule in `rules_fired` |
+| rule_hits | array of rule hit objects (AC-003-2), each with a `reason` sentence | One entry per rule in `rules_fired` |
 | peer_comparison | object (AC-004-1 to AC-004-3) | Required; `status` is OK or INSUFFICIENT_PEERS |
-| anomaly | object with `percentile` 0 to 1 | Required |
+| anomaly | object with `percentile` 0 to 1 and `is_outlier` boolean | Required |
 | score_breakdown | object (AC-006-4) | Required |
 | summary | string | Required, template-based |
 | amount_at_risk | number >= 0 | Sum of billed_amount over distinct lines with at least one hit; a line is counted once |
@@ -355,7 +359,7 @@ Each item has a proposed resolution. The reviewer marks each one Accepted, or Ch
 | CL-03 | P1: rule or peer signal, and which task builds it | A peer rule run in step 4 with R3 and R7, since all three need peer statistics. Built in T051c. Peer stats and R1 use the scoring population (store + batch). | Proposed | FR-003, FR-004, tasks |
 | CL-04 | Requirement ID cited by a rule hit | Per-rule requirement IDs FR-R1 to FR-R8 and FR-P1 (section 4). | Proposed | AC-003-2, rule tasks |
 | CL-05 | Config keys for rule thresholds | `rules.<RULE_ID>.<param>`, listed per rule in section 4 and set in config 0.2.0. | Proposed | AC-003-3, config |
-| CL-06 | Anomaly floor and scale of `anomaly.min_signal` | Compare `min_signal` with the anomaly percentile (0 to 1). Rescale above it so points grow from 0 to `anomaly_weight`. Config 0.2.0 sets min_signal 0.95 and anomaly_weight 50, so anomaly alone can reach MEDIUM (percentile >= 0.99) but never HIGH. | Proposed | AC-005-1, AC-006-2, AC-006-3, AC-007-5 |
+| CL-06 | Anomaly floor and scale of `anomaly.min_signal` | Compare `min_signal` with the anomaly percentile (0 to 1). Award points only when the model also classes the provider as an outlier (`contamination` "auto", an absolute cutoff), so the top-ranked provider is not flagged by rank alone. Rescale above `min_signal` so points grow from 0 to `anomaly_weight`. With no rule hit, points below `bands.medium` are set to 0, so LOW always scores 0 (Article I). Config 0.2.0: min_signal 0.95, anomaly_weight 50; anomaly alone can reach MEDIUM but never HIGH. | Proposed | AC-005-1, AC-006-2, AC-006-3, AC-007-5 |
 | CL-07 | Can a rule hit end in LOW | No. Option (a): any rule hit raises the score to at least `bands.medium` (AC-006-3 floor, AC-007-4). Keeps Article I's "LOW means no signal found" without amending the constitution. | Proposed | AC-006-3, AC-007-4, AC-CAT-3 |
 | CL-08 | Rule version scheme | Per rule, semantic version declared with the rule's code, bumped on logic change. Threshold changes are covered by config_version. | Proposed | AC-010-1, rule tasks |
 | CL-09 | Category precedence vs summed weight | Precedence FRAUD > ABUSE > WASTE from `category_precedence`, so the most serious signal sets the triage path. | Proposed | AC-CAT-1, T054 |
@@ -368,7 +372,7 @@ Each item has a proposed resolution. The reviewer marks each one Accepted, or Ch
 
 | Article | Status | Notes |
 |---|---|---|
-| I No auto-deny | Pass (with CL-07) | AC-009-2, AC-011-3, AC-012-2. No payment status field. A rule hit can no longer score LOW (AC-007-4). AC-008-2 keeps LOW wording to "no signal found". |
+| I No auto-deny | Pass (with CL-06, CL-07) | AC-009-2, AC-011-3, AC-012-2. No payment status field. A rule hit can no longer score LOW (AC-007-4), and a sub-review anomaly signal is suppressed (AC-006-2), so every LOW result has score 0 and no signal. AC-008-2 keeps LOW wording to "no signal found". |
 | II Person decides | Pass | Category is triage only (section 5). Decisions logged (AC-011-1). Anomaly alone cannot reach HIGH (AC-007-5). |
 | III Explainable | Pass (with CL-04, CL-05) | AC-003-2, AC-004-2, AC-006-4 and AC-008-1 give rule ID, requirement ID, figures, threshold key and value, and score breakdown. |
 | IV No LLM | Pass | Template summaries, NFR-004. Local-model summaries are out of scope. |
@@ -386,3 +390,4 @@ Each item has a proposed resolution. The reviewer marks each one Accepted, or Ch
 | Day 1 | Initial draft. |
 | 2026-12-09 | Revised after cross-artifact analysis: added AC-003-2, AC-003-3, AC-007-4, FR-010, FR-011, FR-012, NFR-006 and their criteria, `rule_hits` in the contract, QG-003, open clarifications and constitution check. Example risk score changed from 87 (not reachable under config 0.1.0) to 72. No existing ID renumbered. |
 | 2026-12-10 | Ready for review. Proposed resolutions for CL-01 to CL-13. Added per-rule requirements FR-R1 to FR-R8 and FR-P1 with criteria (task T021). Added AC-001-2, AC-001-3, AC-002-3 to AC-002-5, AC-003-4, AC-003-5, AC-004-2, AC-004-3, AC-005-1, AC-005-2, AC-006-3, AC-006-4, AC-007-5, AC-008-2, AC-008-3, AC-009-3 to AC-009-5, AC-010-3, AC-CAT-4, AC-011-4, AC-011-5, AC-012-3, AC-012-4, NFR-007, NFR-008, QG-004. Moved R3 and R7 to step 4 with P1. Contract gains `peer_comparison`, `anomaly`, `score_breakdown`, `rule_versions`, `population_id`, `as_of_date`, `run_id`, `rejected_lines` and per-hit `line_nos` and `amount_at_risk`. Example restored to risk score 87, reachable under config 0.2.0. AC-002-2 split into two reasons. Decision values now upper-case codes. No existing ID renumbered. |
+| 2026-12-10 | Fixes from `/speckit-analyze` (review.md section 2): AC-006-2 rewritten so LOW always scores 0 with no signal (D1, Article I); anomaly points require `is_outlier` and `contamination` set to "auto" (C3); rule hits carry a `reason` sentence and the summary is built from them (F1, CLAUDE.md hard rule); added AC-002-6 single member and provider per claim (C1) and AC-002-7 immutable stored lines and resubmission (C2); AC-006-3 rounding stated as half up. Contract gains `anomaly.is_outlier`, `score_breakdown.anomaly_suppressed`, `rule_hits[].reason`, reject reasons `INCONSISTENT_CLAIM:<field>` and `CONFLICTING_RESUBMISSION`. |

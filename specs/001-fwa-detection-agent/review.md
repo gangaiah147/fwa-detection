@@ -39,9 +39,18 @@ Updated 2026-12-10 for the ready-for-review spec. Full checklist: [checklists/re
 
 Prompt used: "Critique specs/001-fwa-detection-agent/spec.md for gaps, conflicts and untestable statements against the constitution. Return a table: ID, problem, suggested fix."
 
+Run on 2026-12-10 with `/speckit-analyze 001-fwa-detection-agent` (same assistant that drafted the spec, so not an independent review). "Accepted?" records the assistant's fix; the human reviewer confirms or overrides.
+
 | ID | Problem found by AI | Accepted? | Action |
 |---|---|---|---|
-| | | | |
+| D1 (CRITICAL) | LOW result could carry 1 to 39 anomaly points, conflicting with Article I "LOW means no signal found"; AC-008-2 and AC-008-3 contradicted each other | Fixed, pending reviewer | AC-006-2 suppresses sub-review anomaly points when no rule fires; LOW always scores 0. ADR-0003 and research R-06, R-07 updated. |
+| F1 (HIGH) | CLAUDE.md requires a reason on every flag; plan had removed `RuleHit.reason` | Fixed, pending reviewer | `reason` added to AC-003-2, schema, data model; summary built from reasons (AC-008-1). |
+| C1 (HIGH) | Lines of one claim could have different providers or members, which the per-claim contract cannot represent | Fixed, pending reviewer | AC-002-6 rejects with `INCONSISTENT_CLAIM:<field>`. |
+| C2 (HIGH) | Re-upload of a stored claim_id and line_no undefined; broke reruns (AC-010-2) and rescoring (AC-009-4) | Fixed, pending reviewer | AC-002-7: stored lines immutable; identical resubmission rescores, changed one rejected `CONFLICTING_RESUBMISSION`. R1 never compares a line with itself. |
+| C3 (HIGH) | Relative percentile always gave the top provider MEDIUM; `contamination` had no effect | Fixed, pending reviewer | Points also need `is_outlier` from `predict` with `contamination` "auto" (absolute cutoff). Contract gains `anomaly.is_outlier`. |
+| F2 (HIGH) | Claim rules R1 and R4 need the population built by T050b, scheduled two days later | Fixed, pending reviewer | T050b moved into Phase 3; dependency graph updated. |
+| F3, F4, B1 to B3, C4, C5 (MEDIUM) | MCP task ordering, REJECTED_FILE population_id, P1 frequency and threshold-key ambiguity, P1 leave-one-out, queue items lack reasons | Open | Fix during CL review. B1 (rounding) fixed in AC-006-3. |
+| F5 to F7, A1, E1, E2 (LOW) | Minor wording, naming, fixture and dependency gaps | Open | Fix during CL review. |
 
 ## 3. Code review findings
 
