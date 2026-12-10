@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fwa-poc/agent-result/0.2.0",
+  "title": "FWA Detection Agent result (spec 001, section 6)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "claim_id", "risk_score", "decision", "likely_category", "rules_fired", "rule_hits",
+    "peer_comparison", "anomaly", "score_breakdown", "summary", "amount_at_risk",
+    "rule_versions", "config_version", "population_id", "as_of_date", "run_id", "rejected_lines"
+  ],
+  "properties": {
+    "claim_id": { "type": "string", "pattern": "^C-\\d{6}$" },
+    "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "decision": { "enum": ["HIGH_RISK_INVESTIGATE", "MEDIUM_RISK_REVIEW", "LOW_RISK_CLEAN"] },
+    "likely_category": { "enum": ["FRAUD", "WASTE", "ABUSE", "UNCLASSIFIED_ANOMALY", "NONE"] },
+    "rules_fired": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule_id" } },
+    "rule_hits": { "type": "array", "items": { "$ref": "#/$defs/rule_hit" } },
+    "peer_comparison": { "$ref": "#/$defs/peer_comparison" },
+    "anomaly": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["percentile"],
+      "properties": { "percentile": { "type": "number", "minimum": 0, "maximum": 1 } }
+    },
+    "score_breakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule_points", "anomaly_points", "floor_applied"],
+      "properties": {
+        "rule_points": { "type": "number", "minimum": 0 },
+        "anomaly_points": { "type": "number", "minimum": 0 },
+        "floor_applied": { "type": "boolean" }
+      }
+    },
+    "summary": { "type": "string", "minLength": 1 },
+    "amount_at_risk": { "type": "number", "minimum": 0 },
+    "rule_versions": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/rule_id" },
+      "additionalProperties": { "$ref": "#/$defs/semver" }
+    },
+    "config_version": { "$ref": "#/$defs/semver" },
+    "population_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "as_of_date": { "type": "string", "format": "date" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "rejected_lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["line_no", "reason"],
+        "properties": {
+          "line_no": { "type": "integer", "minimum": 1 },
+          "reason": {
+            "type": "string",
+            "pattern": "^(MISSING_FIELD:[a-z_]+|INVALID_VALUE:[a-z_]+|FUTURE_DOS|UNKNOWN_REFERENCE:[a-z_]+|DUPLICATE_LINE_KEY)$"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "semver": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "rule_id": {
+      "enum": [
+        "R1_DUPLICATE_EXACT", "R1_DUPLICATE_ALTERED", "R2_UNBUNDLING", "R3_EM_UPCODING",
+        "R4_IMPOSSIBLE_DAY", "R5_EXCLUDED_PROVIDER", "R6_SERVICE_AFTER_DEATH",
+        "R7_MODIFIER_OVERUSE", "R8_AGE_SEX_MISMATCH", "P1_EXCESS_UNITS"
+      ]
+    },
+    "rule_hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_id", "requirement_id", "rule_version", "line_nos", "figures",
+        "threshold_key", "threshold_value", "amount_at_risk"
+      ],
+      "properties": {
+        "rule_id": { "$ref": "#/$defs/rule_id" },
+        "requirement_id": { "type": "string", "pattern": "^FR-(R[1-8]|P1)$" },
+        "rule_version": { "$ref": "#/$defs/semver" },
+        "line_nos": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+        "figures": { "type": "object", "minProperties": 1 },
+        "threshold_key": { "type": "string", "pattern": "^rules\\.[A-Z0-9_]+\\.[a-z_]+$" },
+        "threshold_value": {},
+        "amount_at_risk": { "type": "number", "minimum": 0 }
+      }
+    },
+    "feature_comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "peer_mean", "peer_std", "z", "status"],
+      "properties": {
+        "value": { "type": "number" },
+        "peer_mean": { "type": ["number", "null"] },
+        "peer_std": { "type": ["number", "null"] },
+        "z": { "type": ["number", "null"] },
+        "status": { "enum": ["OK", "ZERO_VARIANCE", "LOW_VOLUME"] }
+      }
+    },
+    "peer_comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider_id", "specialty", "peer_group_size", "status", "features"],
+      "properties": {
+        "provider_id": { "type": "string", "pattern": "^P-\\d{3,6}$" },
+        "specialty": { "type": "string" },
+        "peer_group_size": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["OK", "INSUFFICIENT_PEERS"] },
+        "features": { "type": "object", "additionalProperties": { "$ref": "#/$defs/feature_comparison" } }
+      }
+    }
+  }
+}

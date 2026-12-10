@@ -1,7 +1,14 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "intake": { "max_file_mb": 20, "max_lines": 50000 },
+  "population": {
+    "seed_history": "data/generated/claims_history.csv",
+    "members": "data/reference/members.csv",
+    "providers": "data/reference/providers.csv"
+  },
+  "runtime": { "audit_log": "logs/audit.jsonl", "mcp_log": "logs/mcp_calls.jsonl", "database": "data/runtime/fwa.db" },
   "peer": { "min_group_size": 5 },
-  "anomaly": { "contamination": 0.05, "min_signal": 0.5, "random_state": 42 },
+  "anomaly": { "contamination": 0.05, "min_signal": 0.95, "random_state": 42, "n_estimators": 200 },
   "bands": { "high": 70, "medium": 40 },
   "risk_score": {
     "rule_weights": {
@@ -16,7 +23,47 @@
       "R8_AGE_SEX_MISMATCH": 35,
       "P1_EXCESS_UNITS": 20
     },
-    "anomaly_weight": 30
+    "anomaly_weight": 50
+  },
+  "rules": {
+    "R1_DUPLICATE_EXACT": {
+      "enabled": true,
+      "match_fields": ["member_id", "provider_id", "dos", "cpt", "modifier", "units", "billed_amount"]
+    },
+    "R1_DUPLICATE_ALTERED": {
+      "enabled": true,
+      "match_fields": ["member_id", "provider_id", "dos", "cpt"],
+      "changed_fields": ["modifier", "units", "billed_amount"]
+    },
+    "R2_UNBUNDLING": {
+      "enabled": true,
+      "pair_table": "data/reference/unbundling_pairs.csv",
+      "bypass_modifiers": ["59"]
+    },
+    "R3_EM_UPCODING": {
+      "enabled": true,
+      "em_codes": ["99211", "99212", "99213", "99214", "99215"],
+      "high_level_codes": ["99214", "99215"],
+      "z_threshold": 3.0,
+      "min_em_lines": 20
+    },
+    "R4_IMPOSSIBLE_DAY": { "enabled": true, "max_minutes_per_day": 1440 },
+    "R5_EXCLUDED_PROVIDER": { "enabled": true, "exclusion_list": "data/reference/exclusions.csv" },
+    "R6_SERVICE_AFTER_DEATH": { "enabled": true, "grace_days": 0 },
+    "R7_MODIFIER_OVERUSE": {
+      "enabled": true,
+      "modifiers": ["25", "59"],
+      "z_threshold": 3.0,
+      "min_lines": 20
+    },
+    "R8_AGE_SEX_MISMATCH": { "enabled": true, "procedure_table": "data/reference/procedure_age_sex.csv" },
+    "P1_EXCESS_UNITS": {
+      "enabled": true,
+      "units_z_threshold": 3.0,
+      "frequency_z_threshold": 3.0,
+      "frequency_window_days": 30,
+      "min_lines": 20
+    }
   },
   "category_map": {
     "FRAUD": ["R1_DUPLICATE_ALTERED", "R4_IMPOSSIBLE_DAY", "R5_EXCLUDED_PROVIDER", "R6_SERVICE_AFTER_DEATH"],
@@ -24,5 +71,5 @@
     "WASTE": ["R1_DUPLICATE_EXACT", "R8_AGE_SEX_MISMATCH", "P1_EXCESS_UNITS"]
   },
   "category_precedence": ["FRAUD", "ABUSE", "WASTE"],
-  "_note": "Starter values for training. Teams tune and justify them on Days 4 and 8."
+  "_note": "Starter values for training. 0.2.0 adds rule keys (CL-05) and rescales the anomaly score (CL-06). Teams tune and justify them on Day 8."
 }

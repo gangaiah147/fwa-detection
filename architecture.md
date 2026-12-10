@@ -63,8 +63,8 @@ flowchart TB
 flowchart LR
   S1[1 Intake] --> S2{2 Validate}
   S2 -- invalid --> REJ[Reject with reason + audit]
-  S2 -- valid --> S3[3 Run rules R1 to R8]
-  S3 --> S4[4 Peer z-scores]
+  S2 -- valid --> S3[3 Claim rules R1 R2 R4 R5 R6 R8]
+  S3 --> S4[4 Peer z-scores + R3 R7 P1]
   S4 --> S5[5 Isolation Forest]
   S5 --> S6[6 Risk score 0 to 100]
   S6 --> S7[7 Classify: category + decision]
@@ -76,8 +76,8 @@ flowchart LR
 |---|---|---|
 | 1 Intake | `src/fwa_agent/intake.py` | Parsed claim lines |
 | 2 Validate | `src/fwa_agent/validate.py` | Valid lines, or rejection with reason |
-| 3 Rules | `src/fwa_agent/rules/` | Rule hits with figures |
-| 4 Peers | `src/fwa_agent/peers.py` | Provider z-scores vs specialty |
+| 3 Rules | `src/fwa_agent/rules/` | Claim-level rule hits (R1, R2, R4, R5, R6, R8) |
+| 4 Peers | `src/fwa_agent/peers.py` | Provider z-scores vs specialty, peer rule hits (R3, R7, P1) |
 | 5 Anomaly | `src/fwa_agent/anomaly.py` | Provider anomaly score |
 | 6 Risk score | `src/fwa_agent/scoring.py` | 0 to 100 score |
 | 7 Classify | `src/fwa_agent/classify.py` | Likely category + decision band |
@@ -107,7 +107,9 @@ sequenceDiagram
   CI-->>Rev: Tests + evals pass, merge allowed
 ```
 
-## 4. Runtime sequence (detail added on Day 4)
+## 4. Runtime sequence
+
+Summary below. Full sequence with intake, store, population and step detail: [specs/001-fwa-detection-agent/plan.md](specs/001-fwa-detection-agent/plan.md) section 4. Peer rules R3, R7 and P1 run in step 4 (spec 001, CL-03).
 
 ```mermaid
 sequenceDiagram

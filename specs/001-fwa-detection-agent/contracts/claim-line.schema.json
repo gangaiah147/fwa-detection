@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fwa-poc/claim-line/0.2.0",
+  "title": "Uploaded claim line (spec 001, FR-001, FR-002; data-model.md 1.1)",
+  "description": "Validation reasons map to spec AC-002-1 to AC-002-4. fraud_label and scheme are accepted but dropped at intake (AC-001-3). Reference checks (AC-002-3) and as_of_date checks (AC-002-2) are not expressible here and run in validate.py.",
+  "type": "object",
+  "required": ["claim_id", "line_no", "member_id", "provider_id", "dos", "cpt", "billed_amount"],
+  "additionalProperties": false,
+  "properties": {
+    "claim_id": { "type": "string", "pattern": "^C-\\d{6}$" },
+    "line_no": { "type": "integer", "minimum": 1 },
+    "member_id": { "type": "string", "pattern": "^M-\\d{6}$" },
+    "provider_id": { "type": "string", "pattern": "^P-\\d{3,6}$" },
+    "dos": { "type": "string", "format": "date" },
+    "cpt": { "type": "string", "pattern": "^[0-9A-Z]{5}$" },
+    "billed_amount": { "type": "number", "minimum": 0 },
+    "modifier": { "type": "string", "pattern": "^([0-9A-Z]{2})?$", "default": "" },
+    "units": { "type": "integer", "minimum": 1, "default": 1 },
+    "minutes": { "type": "integer", "minimum": 0, "default": 0 },
+    "fraud_label": { "type": "boolean", "description": "Eval only. Dropped at intake." },
+    "scheme": { "type": "string", "description": "Eval only. Dropped at intake." }
+  }
+}
