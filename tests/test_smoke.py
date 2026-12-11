@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fwa_agent.models import AgentResult, Category, Decision  # noqa: E402
-from fwa_agent.pipeline import STEPS, load_config  # noqa: E402
+from fwa_agent.models import AgentResult, Category, Decision
+from fwa_agent.pipeline import STEPS, load_config
 
 
 class SmokeTests(unittest.TestCase):
@@ -39,11 +39,41 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(mapped, set(cfg["risk_score"]["rule_weights"]))
 
     def test_result_serializes_to_output_contract(self):
-        """Spec 001 section 6: output fields."""
-        r = AgentResult("C-000001", 87, Decision.HIGH_RISK_INVESTIGATE, Category.ABUSE,
-                        ["R3_EM_UPCODING"], "Synthetic example.", 412.5, "0.1.0")
-        self.assertEqual(set(r.to_dict()), {"claim_id", "risk_score", "decision", "likely_category",
-                                             "rules_fired", "summary", "amount_at_risk", "config_version"})
+        """Spec 001 section 6 / T022b: output fields of the 0.2.0 contract."""
+        from datetime import date
+
+        from fwa_agent.models import (
+            AnomalyResult,
+            FeatureComparison,
+            FeatureStatus,
+            PeerComparison,
+            PeerStatus,
+            RuleHit,
+            ScoreBreakdown,
+        )
+
+        cfg = load_config()
+        hit = RuleHit(rule_id="R3_EM_UPCODING", requirement_id="FR-R3", rule_version="1.0.0", claim_id="C-000001",
+                      line_nos=(1,), figures={"provider_share": 0.6, "peer_mean_share": 0.2, "z": 4.0},
+                      threshold_key="rules.R3_EM_UPCODING.z_threshold",
+                      threshold_value=cfg["rules"]["R3_EM_UPCODING"]["z_threshold"],
+                      reason="Synthetic example.", amount_at_risk=412.5)
+        peer = PeerComparison(provider_id="P-2001", specialty="FAMILY_MEDICINE", peer_group_size=6,
+                              status=PeerStatus.OK,
+                              features={"em_high_share": FeatureComparison(0.6, 0.2, 0.1, 4.0, FeatureStatus.OK)})
+        r = AgentResult(claim_id="C-000001", risk_score=87, decision=Decision.HIGH_RISK_INVESTIGATE,
+                        likely_category=Category.ABUSE, rules_fired=["R3_EM_UPCODING"], rule_hits=[hit],
+                        peer_comparison=peer, anomaly=AnomalyResult(percentile=0.99, is_outlier=True),
+                        score_breakdown=ScoreBreakdown(rule_points=25, anomaly_points=40.0, floor_applied=False,
+                                                       anomaly_suppressed=False),
+                        summary="Synthetic example.", amount_at_risk=412.5,
+                        rule_versions={"R3_EM_UPCODING": "1.0.0"}, config_version=cfg["version"],
+                        population_id="sha256:" + "0" * 64, as_of_date=date(2026, 12, 10), run_id="RUN-1",
+                        rejected_lines=[])
+        self.assertEqual(set(r.to_dict()), {
+            "claim_id", "risk_score", "decision", "likely_category", "rules_fired", "rule_hits",
+            "peer_comparison", "anomaly", "score_breakdown", "summary", "amount_at_risk", "rule_versions",
+            "config_version", "population_id", "as_of_date", "run_id", "rejected_lines"})
 
 
 if __name__ == "__main__":

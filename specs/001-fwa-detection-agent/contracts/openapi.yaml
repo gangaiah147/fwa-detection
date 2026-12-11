@@ -1,0 +1,121 @@
+openapi: 3.1.0
+info:
+  title: FWA Detection POC API (spec 001)
+  version: 0.2.0
+  description: >
+    Synthetic data only. The API flags claims for human review. No endpoint denies, holds,
+    approves or adjusts a claim (Constitution Article I). Built on Day 9 (tasks T057, T070, T071).
+paths:
+  /upload:
+    post:
+      summary: Upload a CSV or JSON claim file and run the pipeline (FR-001, US-01)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: "File name is never used as a path (NFR-007)." }
+                as_of_date: { type: string, format: date, description: "Default run date UTC (CL-02)." }
+      responses:
+        "200":
+          description: Pipeline ran. One result per claim with at least one valid line (AC-001-1).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, results, rejected_lines]
+                properties:
+                  run_id: { type: string }
+                  results:
+                    type: array
+                    items: { $ref: "./agent-result.schema.json" }
+                  rejected_lines:
+                    type: array
+                    description: Rejected lines of claims that produced no result (AC-002-5).
+                    items:
+                      type: object
+                      required: [claim_id, line_no, reason]
+                      properties:
+                        claim_id: { type: string }
+                        line_no: { type: integer }
+                        reason: { type: string }
+        "400": { $ref: "#/components/responses/FileRejected" }
+        "413": { $ref: "#/components/responses/FileRejected" }
+  /results/{claim_id}:
+    get:
+      summary: Latest result for a claim (read-only)
+      parameters:
+        - { name: claim_id, in: path, required: true, schema: { type: string, pattern: "^C-\\d{6}$" } }
+      responses:
+        "200":
+          description: Latest result
+          content:
+            application/json:
+              schema: { $ref: "./agent-result.schema.json" }
+        "404": { $ref: "#/components/responses/Error" }
+  /queue:
+    get:
+      summary: Investigator queue ordered by risk_score desc, amount_at_risk desc, claim_id asc (AC-009-3)
+      parameters:
+        - { name: status, in: query, schema: { enum: [OPEN, CLOSED], default: OPEN } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+      responses:
+        "200":
+          description: Queue entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [claim_id, run_id, risk_score, decision, likely_category, amount_at_risk, status]
+                  properties:
+                    claim_id: { type: string }
+                    run_id: { type: string }
+                    risk_score: { type: integer }
+                    decision: { type: string }
+                    likely_category: { type: string }
+                    amount_at_risk: { type: number }
+                    status: { enum: [OPEN, CLOSED] }
+  /decisions:
+    post:
+      summary: Record an investigator decision (FR-011). Never changes payment status (AC-011-3).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [claim_id, investigator_id, decision]
+              properties:
+                claim_id: { type: string, pattern: "^C-\\d{6}$" }
+                investigator_id: { type: string, minLength: 1 }
+                decision: { enum: [CONFIRMED, NOT_FRAUD, NEEDS_MORE_INFO] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        "201": { description: Decision recorded and audit-logged (AC-011-1) }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+components:
+  responses:
+    FileRejected:
+      description: Whole file rejected (AC-001-2). Nothing scored.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Error:
+      description: Error with a reason code (for example NOT_IN_QUEUE, INVALID_DECISION, CLAIM_NOT_FOUND)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+        detail: { type: string }

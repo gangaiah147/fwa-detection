@@ -1,0 +1,75 @@
+# Rancher Desktop (k3s, dockerd runtime): the image built locally is used directly (imagePullPolicy: Never).
+# The audit log is on a PersistentVolumeClaim (k3s local-path provisioner) so it survives restarts (NFR-002, NFR-008).
+# The SQLite store is an emptyDir: claims, results and the queue reset when the pod restarts (POC only).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fwa-poc
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fwa-audit
+  namespace: fwa-poc
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: { storage: 1Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fwa-agent
+  namespace: fwa-poc
+spec:
+  replicas: 1  # SQLite store: keep a single writer
+  strategy: { type: Recreate }  # RWO audit volume: old pod releases it before the new one starts
+  selector:
+    matchLabels: { app: fwa-agent }
+  template:
+    metadata:
+      labels: { app: fwa-agent }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: api
+          image: fwa-agent:0.2.0
+          imagePullPolicy: Never
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: runtime, mountPath: /app/data/runtime }
+            - { name: logs, mountPath: /app/logs }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: runtime, emptyDir: {} }
+        - { name: logs, persistentVolumeClaim: { claimName: fwa-audit } }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fwa-agent
+  namespace: fwa-poc
+spec:
+  # NodePort exposes the unauthenticated API (including /decisions) on the host. Local POC use only.
+  type: NodePort
+  selector: { app: fwa-agent }
+  ports:
+    - { port: 8000, targetPort: 8000, nodePort: 30800 }
