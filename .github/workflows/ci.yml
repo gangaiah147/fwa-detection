@@ -1,0 +1,95 @@
+# CI gate for the FWA Detection POC (spec 003, FR-311 to FR-315; spec 001 NFR-005, task T072).
+# PRs: lint, tests, image build and image checks. Push to main: the same, then push the image to GHCR.
+# The detection-eval gate is added when spec 001 task T060 delivers the eval report.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths-ignore:  # a GitOps tag bump, docs or spec change does not build a new image (FR-315)
+      - deploy/kustomization.yaml
+      - docs/**
+      - specs/**
+      - "**/*.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: pip install -e ".[ml,api,dev]"
+      - name: Lint
+        run: ruff check .
+      - name: Tests
+        run: python -m pytest -q --cov=src/fwa_agent --cov-report=term
+
+  image:
+    name: Image build and checks
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write  # used only by the push step, which runs only on main (FR-313, FR-314)
+    env:
+      LOCAL: fwa-agent:ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: >
+          docker build -t "$LOCAL"
+          --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}"
+          --label "org.opencontainers.image.revision=${{ github.sha }}" .
+
+      - name: Eval labels absent (NFR-006)
+        run: docker run --rm --entrypoint sh "$LOCAL" -c 'test ! -e /app/data/generated/eval_labels.csv'
+
+      - name: Runs as non-root
+        run: test "$(docker run --rm --entrypoint id "$LOCAL" -u)" != "0"
+
+      - name: Health check
+        run: |
+          docker run -d --name fwa-ci -p 8000:8000 "$LOCAL"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then echo; exit 0; fi
+            sleep 2
+          done
+          echo "::error::/health did not return 200 within 60 seconds"
+          docker logs fwa-ci
+          exit 1
+
+      - name: Remove test container
+        if: always()
+        run: docker rm -f fwa-ci || true
+
+      - name: Render deploy/
+        run: kubectl kustomize deploy > /dev/null
+
+      - name: Push to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="sha-${GITHUB_SHA::7}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "$LOCAL" "$image:$tag"
+          docker push "$image:$tag"
+          echo "Pushed $image:$tag" >> "$GITHUB_STEP_SUMMARY"
