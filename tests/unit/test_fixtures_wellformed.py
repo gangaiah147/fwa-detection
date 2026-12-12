@@ -202,9 +202,9 @@ def _r2_firing(data: list[dict], bypass: list[str]) -> list[dict]:
     out = []
     for r in data:
         for comp, allowed in pairs.get(r["cpt"], []):
-            if comp in day_cpts[(r["member_id"], r["provider_id"], r["dos"])]:
-                if not (allowed == "1" and r["modifier"] in bypass):
-                    out.append(r)
+            same_day = comp in day_cpts[(r["member_id"], r["provider_id"], r["dos"])]
+            if same_day and not (allowed == "1" and r["modifier"] in bypass):
+                out.append(r)
     return out
 
 
@@ -267,9 +267,9 @@ def test_ac_r4_2_near_miss_fixture_exactly_at_max(config):
 
 def _excluded(r: dict) -> bool:
     for e in ref("exclusions"):
-        if e["provider_id"] == r["provider_id"] and d(r["dos"]) >= d(e["exclusion_date"]):
-            if not e["reinstatement_date"] or d(r["dos"]) < d(e["reinstatement_date"]):
-                return True
+        started = e["provider_id"] == r["provider_id"] and d(r["dos"]) >= d(e["exclusion_date"])
+        if started and (not e["reinstatement_date"] or d(r["dos"]) < d(e["reinstatement_date"])):
+            return True
     return False
 
 

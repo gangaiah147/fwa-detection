@@ -259,7 +259,7 @@ def test_nfr_008_audit_append_and_read(tmp_path):
     entries = log.read_all()
     assert [e["claim_id"] for e in entries] == ["C-000001", "C-000002"]
     for e in entries:
-        ts = datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+        ts = datetime.fromisoformat(e["ts"])
         assert ts.utcoffset() == timedelta(0)
 
 

@@ -337,9 +337,9 @@ def test_ac_r4_1_planted_impossible_days(lines, scheme_of, config):
 
 def _excluded(reference, provider_id: str, dos: str) -> bool:
     for e in reference["exclusions"]:
-        if e["provider_id"] == provider_id and d(dos) >= d(e["exclusion_date"]):
-            if e["reinstatement_date"] == "" or d(dos) < d(e["reinstatement_date"]):
-                return True
+        started = e["provider_id"] == provider_id and d(dos) >= d(e["exclusion_date"])
+        if started and (e["reinstatement_date"] == "" or d(dos) < d(e["reinstatement_date"])):
+            return True
     return False
 
 
