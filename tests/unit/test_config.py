@@ -189,7 +189,7 @@ def test_ac_007_5_anomaly_weight_just_below_high_accepted(config, tmp_path):
 def test_ac_cat_4_weighted_rule_missing_from_rules(config, tmp_path):
     """AC-CAT-4: a rule in risk_score.rule_weights but not under rules is refused and named."""
     cfg = copy.deepcopy(config)
-    rule_id = sorted(cfg["risk_score"]["rule_weights"])[0]
+    rule_id = min(cfg["risk_score"]["rule_weights"])
     del cfg["rules"][rule_id]
     assert_refused(tmp_path, cfg, rule_id)
 
@@ -197,7 +197,7 @@ def test_ac_cat_4_weighted_rule_missing_from_rules(config, tmp_path):
 def test_ac_cat_4_weighted_rule_missing_from_category_map(config, tmp_path):
     """AC-CAT-4: a weighted rule in no category_map list is refused and named."""
     cfg = copy.deepcopy(config)
-    category = sorted(cfg["category_map"])[0]
+    category = min(cfg["category_map"])
     rule_id = cfg["category_map"][category].pop(0)
     assert_refused(tmp_path, cfg, rule_id)
 

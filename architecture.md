@@ -132,3 +132,23 @@ sequenceDiagram
 ## 5. Environment
 
 Developers use WSL (Ubuntu) and Rancher Desktop (containerd or dockerd) for containers. Setup: [docs/day1/setup-wsl-rancher.md](docs/day1/setup-wsl-rancher.md).
+
+## 6. Delivery: Build Agent, CI and GitOps (spec 003)
+
+Two more development-time agents carry a reviewed change to the cluster. Neither merges, approves or changes the cluster: Git is the only path, and a person merges every PR. Details: [specs/003-build-gitops-agents/spec.md](specs/003-build-gitops-agents/spec.md).
+
+```mermaid
+flowchart LR
+  CR[Code Review Agent] --> BA["Build Agent<br/>local gates, read-only"]
+  BA --> PR[PR] --> CI["CI: lint, tests,<br/>image checks"] --> H1[Person merges]
+  H1 --> GHCR[("GHCR<br/>sha-commit")]
+  GHCR --> GA["GitOps Agent<br/>PR: newTag only"] --> H2[Person merges]
+  H2 --> ARGO["Argo CD<br/>in Rancher"] --> K8S["fwa-poc namespace<br/>FWA Detection Agent"]
+```
+
+| Agent or app | Does | Never does |
+|---|---|---|
+| Build Agent | Runs CI's gates locally and reports PASS/FAIL | Edit files, commit, push, push images, change the cluster |
+| CI (GitHub Actions) | Gates every PR; pushes `sha-<commit>` image on `main` | Push images from PRs, use secrets beyond `GITHUB_TOKEN` |
+| GitOps Agent | Opens a PR changing `newTag` in `deploy/kustomization.yaml`; reports Argo CD status | Merge, approve, push to `main`, change the cluster |
+| Argo CD | Syncs `deploy/` on `main` to the cluster | Prune resources (protects the audit log) |

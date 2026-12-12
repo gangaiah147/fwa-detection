@@ -103,7 +103,7 @@ def test_ac_006_3_no_floor_at_or_above_medium(config):
 
 def test_ac_006_3_distinct_rules_counted_once(config):
     """AC-006-3: rule_points sums weights of distinct rules; a repeated rule ID counts once."""
-    r = sorted(weights(config))[0]
+    r = min(weights(config))
     assert score([r, r], NO_ANOMALY, config) == score([r], NO_ANOMALY, config)
 
 
@@ -134,21 +134,21 @@ def test_ac_006_3_anomaly_full_weight_at_top(config):
 
 def test_ac_006_3_anomaly_exactly_at_min_signal_zero_points(config):
     """AC-006-3 boundary: percentile exactly anomaly.min_signal gives 0 anomaly points."""
-    r = sorted(weights(config))[0]
+    r = min(weights(config))
     _, bd = score([r], AnomalyResult(config["anomaly"]["min_signal"], True), config)
     assert bd.anomaly_points == pytest.approx(0.0)
 
 
 def test_ac_006_3_anomaly_below_min_signal_zero_points(config):
     """AC-006-3: percentile just below min_signal gives 0 points (no negative points)."""
-    r = sorted(weights(config))[0]
+    r = min(weights(config))
     _, bd = score([r], AnomalyResult(config["anomaly"]["min_signal"] - 0.01, True), config)
     assert bd.anomaly_points == 0
 
 
 def test_ac_006_3_anomaly_needs_is_outlier(config):
     """AC-006-3: a top percentile without is_outlier gives 0 anomaly points."""
-    r = sorted(weights(config))[0]
+    r = min(weights(config))
     _, bd = score([r], AnomalyResult(1.0, False), config)
     assert bd.anomaly_points == 0
 
@@ -206,7 +206,7 @@ def test_ac_006_2_no_rule_anomaly_at_medium_kept(config):
 
 def test_ac_006_4_breakdown_fields(config):
     """AC-006-4: breakdown has rule_points, anomaly_points, floor_applied and anomaly_suppressed."""
-    _, bd = score([sorted(weights(config))[0]], AnomalyResult(1.0, True), config)
+    _, bd = score([min(weights(config))], AnomalyResult(1.0, True), config)
     d = bd.to_dict()
     assert set(d) == {"rule_points", "anomaly_points", "floor_applied", "anomaly_suppressed"}
     assert isinstance(d["floor_applied"], bool) and isinstance(d["anomaly_suppressed"], bool)
@@ -214,7 +214,7 @@ def test_ac_006_4_breakdown_fields(config):
 
 def test_ac_006_2_rules_fired_never_suppress(config):
     """AC-006-2: suppression applies only when no rule fires; with a rule, small anomaly points are kept."""
-    r = sorted(weights(config))[0]
+    r = min(weights(config))
     p = p_for_points(config, 1)
     _, bd = score([r], AnomalyResult(p, True), config)
     assert bd.anomaly_suppressed is False
@@ -225,7 +225,7 @@ def test_ac_006_2_rules_fired_never_suppress(config):
 
 
 def any_rule(config) -> str:
-    return sorted(weights(config))[0]
+    return min(weights(config))
 
 
 def test_ac_007_1_high_band_at_threshold(config):

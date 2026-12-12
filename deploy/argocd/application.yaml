@@ -1,0 +1,23 @@
+# Argo CD Application for the FWA Detection Agent (spec 003, FR-331 to FR-334).
+# Apply once after Argo CD is installed: kubectl apply -f deploy/argocd/application.yaml
+# Not listed in deploy/kustomization.yaml, so Argo CD never manages its own Application.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fwa-agent
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/gangaiah147/fwa-detection.git  # public: no credentials (FR-334)
+    targetRevision: main
+    path: deploy
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fwa-poc
+  syncPolicy:
+    automated:
+      prune: false     # never delete resources on sync: protects the audit-log volume (FR-332, NFR-008)
+      selfHeal: false  # a manual kubectl scale sticks until the next Git change (FR-333)
+    syncOptions:
+      - CreateNamespace=true

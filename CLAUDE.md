@@ -11,10 +11,12 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 - Never use `fraud_label` or `scheme` as a rule input or model feature. They exist only for evals.
 - MCP tools are read-only and audit-logged.
 
-## Three agents
+## Agents
 - **FWA Detection Agent**: Python pipeline in `src/fwa_agent/`, runs on claim upload. Spec: `specs/001-fwa-detection-agent/`.
 - **Code Review Agent**: `.claude/agents/code-reviewer.md`. Read-only. Run after every change, before a PR.
 - **Test Writer Agent**: `.claude/agents/test-writer.md`. Writes only under `tests/`. Run before implementing a task.
+- **Build Agent**: `.claude/agents/build-agent.md`. Read-only. Runs CI's gates locally. Run after the code-reviewer, before a PR. Spec: `specs/003-build-gitops-agents/`. Article VIII amendment pending approval (003 T312).
+- **GitOps Agent**: `.claude/agents/gitops-agent.md`. Opens a PR that changes only the image tag in `deploy/kustomization.yaml`. Never merges or changes the cluster; Argo CD deploys after a person merges. Article VIII amendment pending approval (003 T312).
 
 ## Workflow for every task
 1. `/specify` or update the spec first if behavior changes.
@@ -22,6 +24,7 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 3. Use the **test-writer** agent to write failing tests from the acceptance criteria.
 4. Implement the smallest change that passes (`/implement`).
 5. Use the **code-reviewer** agent, then `/review` to record findings in `review.md`.
+   Then use the **build-agent** to confirm CI will pass.
 6. A person reviews the agent findings and approves the PR.
 7. Mark the task done in `tasks.md`.
 
