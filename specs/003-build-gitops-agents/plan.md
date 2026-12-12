@@ -30,14 +30,16 @@ No new secret. CI uses `GITHUB_TOKEN`. Argo CD reads a public repo and pulls a p
 - **Kustomize image override, not a templated `k8s.yaml`.** The GitOps Agent's write scope is one line in one file, easy to check (AC-322-1). `k8s.yaml` stays directly appliable for local work.
 - **`imagePullPolicy: IfNotPresent`, was `Never`.** Needed to pull from GHCR. Tags are immutable (`sha-<commit>`), so `IfNotPresent` is safe.
 - **Tag by commit, no `latest`.** Every deploy names exactly what it ships, and rollback is "set the previous tag".
-- **Prune off.** The namespace and the audit-log volume live in `deploy/`. A sync that pruned them would delete the audit log (NFR-008).
+- **Prune off, and `Delete=false,Prune=false` on the Namespace and audit PVC.** They live in `deploy/`. A prune or a cascade delete of the Application would otherwise delete the audit log (NFR-008).
 - **Self-heal off.** A developer can still stop the agent with `kubectl scale --replicas=0`. The tradeoff: the cluster can drift from Git until the next merge. Argo CD shows this as OutOfSync.
-- **No third-party GitHub Actions beyond `actions/checkout` and `actions/setup-python`.** Image steps are plain `docker` commands, so there is less supply-chain surface.
+- **Only first-party GitHub Actions, pinned to commit SHAs** (`checkout`, `setup-python`, `upload-artifact`, `download-artifact`). Image steps are plain `docker` commands.
+- **Separate push job.** Only it has `packages: write`. It pushes the exact image the checks ran on (saved as a 1-day artifact), not a rebuild, and first checks that `newName` matches this repo.
+- **PR runs cancel older PR runs; `main` runs never cancel**, so every merged commit gets its image.
 - **GitOps merges skip CI on `main`** (`paths-ignore`), so a tag bump doesn't produce a new, unused image.
 
 ## 4. Guardrails
 - Build Agent has no Write or Edit tool. Its instructions forbid commits, pushes, registry pushes and cluster changes.
-- GitOps Agent has Edit for one line. Its instructions list every forbidden command (AC-325-1). Bash can still run anything, so these are instructions, not enforcement. T309 adds a hook to enforce them.
+- GitOps Agent has Edit for one line. Its instructions are an allowlist (AC-325-1). Bash can still run anything, so these are instructions, not enforcement. T309 adds a hook to enforce them.
 - Branch protection on `main` (T308) makes "a person merges" a rule GitHub enforces, not only a convention.
 
 ## 5. How they are invoked

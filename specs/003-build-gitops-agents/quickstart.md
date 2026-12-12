@@ -3,6 +3,8 @@
 Run in WSL (bash) with Rancher Desktop running and Kubernetes enabled. `kubectl` and `helm` come with Rancher Desktop.
 
 ## 1. One-time setup on GitHub
+The canonical repo is `gangaiah147/fwa-detection`. Argo CD's `repoURL`, the image name in `deploy/kustomization.yaml` and CI's push all use it. Open PRs there. In a clone where `origin` points elsewhere, the GitOps Agent finds the right remote by matching `repoURL`.
+
 1. Merge the PR that adds `.github/workflows/ci.yml`. The push to `main` runs CI and pushes `ghcr.io/gangaiah147/fwa-detection:sha-<commit>`.
 2. Open GitHub > your profile > Packages > `fwa-detection` > Package settings. Confirm visibility is **Public**. If it is private, Argo CD can't pull the image (FR-334).
 3. Settings > Branches > add a rule for `main`: require a pull request with one approval, and require the checks `Lint and tests` and `Image build and checks` (T308).
@@ -49,5 +51,5 @@ code change -> code-reviewer agent -> build-agent -> open PR -> CI -> person mer
 | Stop the agent for now | `kubectl scale deployment/fwa-agent -n fwa-poc --replicas=0`. It stays stopped until the next merge to `deploy/` (self-heal is off). |
 | Stop it for good | PR that sets `replicas: 0` in `deploy/k8s.yaml`, or delete the Application (step below). |
 | Roll back | "Use the gitops-agent to roll back". It opens a PR that sets the previous tag. |
-| Stop Argo CD managing it | `kubectl delete application fwa-agent -n argocd`. With no finalizer set, this leaves the running resources in place. |
+| Stop Argo CD managing it | `kubectl delete application fwa-agent -n argocd`. With no finalizer set, this leaves the running resources in place. In the Argo CD UI, choose **Non-cascading** delete. The Namespace and audit volume carry `Delete=false` (FR-332), but the Deployment and Service would still be removed by a cascade. |
 | Remove Argo CD | `helm uninstall argocd -n argocd` |

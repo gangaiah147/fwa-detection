@@ -15,8 +15,8 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 - **FWA Detection Agent**: Python pipeline in `src/fwa_agent/`, runs on claim upload. Spec: `specs/001-fwa-detection-agent/`.
 - **Code Review Agent**: `.claude/agents/code-reviewer.md`. Read-only. Run after every change, before a PR.
 - **Test Writer Agent**: `.claude/agents/test-writer.md`. Writes only under `tests/`. Run before implementing a task.
-- **Build Agent**: `.claude/agents/build-agent.md`. Read-only. Runs CI's gates locally. Run after the code-reviewer, before a PR. Spec: `specs/003-build-gitops-agents/`.
-- **GitOps Agent**: `.claude/agents/gitops-agent.md`. Opens a PR that changes only the image tag in `deploy/kustomization.yaml`. Never merges or changes the cluster; Argo CD deploys after a person merges.
+- **Build Agent**: `.claude/agents/build-agent.md`. Read-only. Runs CI's gates locally. Run after the code-reviewer, before a PR. Spec: `specs/003-build-gitops-agents/`. Article VIII amendment pending approval (003 T312).
+- **GitOps Agent**: `.claude/agents/gitops-agent.md`. Opens a PR that changes only the image tag in `deploy/kustomization.yaml`. Never merges or changes the cluster; Argo CD deploys after a person merges. Article VIII amendment pending approval (003 T312).
 
 ## Workflow for every task
 1. `/specify` or update the spec first if behavior changes.

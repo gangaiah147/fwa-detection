@@ -8,7 +8,9 @@ Feature 003. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [x] T303 `deploy/kustomization.yaml` and `imagePullPolicy: IfNotPresent` in `deploy/k8s.yaml` (FR-322)
 - [x] T304 `deploy/argocd/application.yaml` (FR-331 to FR-334)
 - [x] T305 `.claude/agents/build-agent.md` (FR-301 to FR-307)
-- [x] T306 `.claude/agents/gitops-agent.md` (FR-321 to FR-327)
+- [x] T306 `.claude/agents/gitops-agent.md` (FR-321 to FR-328)
+- [x] T314 Static tests for AC-307-1, AC-313-1, AC-314-1, AC-315-1, AC-316-1, AC-322-2, AC-325-1, AC-326-1, AC-332-1, AC-332-2, AC-333-1, FR-323, FR-328 (`tests/unit/test_delivery_config.py`)
+- [x] T315 Address Code Review and Build Agent findings (see `review.md`)
 - [ ] T307 First run: merge this feature, confirm CI pushes `sha-<commit>` to GHCR and that the package is public (AC-313-2, FR-334)
 - [ ] T308 Branch protection on `main`: require the `Lint and tests` and `Image build and checks` checks and one approval (FR-312, Article VIII)
 - [ ] T309 Hook that blocks `gh pr merge`, pushes to `main` and mutating `kubectl` commands for the GitOps Agent (FR-325)
@@ -23,6 +25,6 @@ Feature 003. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-301 to FR-307 | T305, T311 |
 | FR-311 to FR-315 | T300, T302, T307, T308, T311 |
-| FR-321 to FR-327 | T303, T306, T309, T310, T311 |
+| FR-321 to FR-328 | T303, T306, T309, T310, T311, T314 |
 | FR-331 to FR-334 | T304, T307, T310 |
 | Spec 001 NFR-005, T072 | T302, T313 |

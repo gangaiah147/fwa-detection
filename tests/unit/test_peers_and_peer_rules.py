@@ -320,7 +320,7 @@ def p1_oracle(config, reference, population) -> dict[str, set[str]]:
     p1 = config["rules"][P1]
     mg = config["peer"]["min_group_size"]
     rows = [{"claim_id": ln.claim_id, "member_id": ln.member_id, "provider_id": ln.provider_id, "dos": ln.dos.isoformat(),
-                 "cpt": ln.cpt, "units": ln.units} for ln in population]
+             "cpt": ln.cpt, "units": ln.units} for ln in population]
     spec = reference.providers
     uz = gen._line_z(rows, lambda i: rows[i]["units"], p1["min_lines"], mg,
                      key=lambda r: (spec[r["provider_id"]], r["cpt"]))

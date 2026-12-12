@@ -7,12 +7,18 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: fwa-poc
+  annotations:
+    # Argo CD never deletes or prunes the namespace that holds the audit log (spec 003 FR-332).
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: fwa-audit
   namespace: fwa-poc
+  annotations:
+    # Argo CD never deletes or prunes the audit-log volume, even on a cascade delete (FR-332, NFR-008).
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: local-path

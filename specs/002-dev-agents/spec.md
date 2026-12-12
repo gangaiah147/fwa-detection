@@ -61,4 +61,4 @@ Two subagents run inside the team's coding assistant. They need no API key beyon
 | M-213 | Code Review vs human: overlap and misses on each side |
 
 ## 6. Out of scope
-Agents that merge, push or approve PRs. (Spec 003 lets the GitOps Agent push its own `deploy/` branch and open a PR. It still never merges or approves.) Agents with write access to `src/` (Test Writer) or to any file (Code Review).
+Agents that merge, push or approve PRs. (Proposed in spec 003, pending the Article VIII amendment: the GitOps Agent may push its own `deploy/` branch and open a PR. It still never merges or approves.) Agents with write access to `src/` (Test Writer) or to any file (Code Review).
