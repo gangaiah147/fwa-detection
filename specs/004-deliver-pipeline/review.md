@@ -18,6 +18,7 @@
 | 2026-12-14 | Build Agent at 60aa887 | Pass | 7 of 7 gates, 791 tests, coverage 96% |
 | 2026-12-14 | `post_review.py` on PR #2, first run | Pass | 11 of 11 findings posted inline; verdict CLEAN (no P0/P1); PR marked ready |
 | 2026-12-14 | Tests red first for the fixes | Pass | 55 failed for missing behavior before the change; 867 pass after |
+| 2026-12-14 | Rerun at 16710f9: Build Agent, re-review, `post_review.py` | Pass | 7 of 7 gates; earlier 11 findings confirmed fixed; 5 new P3 posted inline; CLEAN; `Review gate` check passed on GitHub |
 
 ## 3. Agent findings
 
@@ -34,3 +35,8 @@
 | 2026-12-14 | Code Review Agent | No exit-code branch for crashes; rerun conflicts with clean tree (`deliver.md:58`) | P3 | Exit 4 and other-exit branches; rerun defined |
 | 2026-12-14 | Code Review Agent | Weak tests; jq branch never run (`tests/unit/test_post_review.py:548`) | P3 | Strengthened; jq shim so the config branch always runs |
 | 2026-12-14 | Code Review Agent | tasks.md not updated (`specs/004-deliver-pipeline/tasks.md:8`) | P3 | T404 to T410 marked `[~]` |
+| 2026-12-14 | Code Review Agent (rerun) | Trailing newline counts a phantom line (`tools/post_review.py:196`) | P3 | Open: person to decide |
+| 2026-12-14 | Code Review Agent (rerun) | `pr_patches` still uses `splitlines` (`tools/post_review.py:321`) | P3 | Open: person to decide |
+| 2026-12-14 | Code Review Agent (rerun) | `pr_state` failure before labelling leaves a newly blocked PR unlabelled (`tools/post_review.py:339`) | P3 | Open: person to decide |
+| 2026-12-14 | Code Review Agent (rerun) | CODEOWNERS misses `tools/post_review.py` and `deliver.md` (`.github/CODEOWNERS:5`) | P3 | Open: person to decide |
+| 2026-12-14 | Code Review Agent (rerun) | Missing `gh` exits 1, not 4; `KeyError` catch too broad (`tools/post_review.py:414`) | P3 | Open: person to decide |
