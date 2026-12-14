@@ -1,0 +1,9 @@
+# Changes to the delivery gates need a code owner's review (spec 004 T411, spec 003 T308).
+# Takes effect only when branch protection on main requires code-owner review.
+# Add team reviewers here when the team has GitHub accounts on this repo. A solo owner can't approve their own PR,
+# so requiring code-owner review with one owner blocks that owner's own changes to these files.
+/.github/workflows/  @gangaiah147
+/.github/CODEOWNERS  @gangaiah147
+/.claude/deliver.json  @gangaiah147
+/.claude/agents/  @gangaiah147
+/.claude/skills/github-code-review/  @gangaiah147

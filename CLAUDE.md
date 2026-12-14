@@ -28,6 +28,11 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 6. A person reviews the agent findings and approves the PR.
 7. Mark the task done in `tasks.md`.
 
+Steps 2 to 5, plus the draft PR and the PR review comments, run in one command: `/deliver <NNN-feature> <task id>` (spec 004). It blocks the PR (label `blocked`, failing `Review gate` check) on any finding in `block_on` or a failed build gate. Settings: `.claude/deliver.json`.
+
+## Code review standard
+The **code-reviewer** agent follows the team skill `.claude/skills/github-code-review/SKILL.md` (severities P0 to P3), plus the constitution and spec checks in its definition.
+
 ## Coding standards
 Python 3.11+, type hints everywhere, standard library first, pytest for tests. One rule per class. One pipeline step per module. Small functions. No `print` in MCP server code (stdout is the protocol). Lint with `ruff`.
 

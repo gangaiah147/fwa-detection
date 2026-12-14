@@ -50,4 +50,17 @@ Run from the repo root. Use `.venv/bin/python` (WSL) or `.venv/Scripts/python.ex
 Notes: uncommitted changes, Python version difference from CI, extra CI gates found, cleanup confirmation.
 ```
 
+**End the report with exactly one fenced `json` block** (spec 004 FR-414). `/deliver` passes it to `tools/post_review.py`. Use the same gate names and results as the table, `overall` is `PASS` or `FAIL`, and every `result` is `PASS`, `FAIL` or `SKIPPED`:
+
+```json
+{
+  "overall": "PASS",
+  "sha": "1cfb3d1",
+  "gates": [
+    {"gate": "Lint", "result": "PASS", "evidence": "All checks passed!"},
+    {"gate": "Tests", "result": "PASS", "evidence": "701 passed, coverage 96%"}
+  ]
+}
+```
+
 The local image `fwa-agent:local-<sha>` is left in place for the developer. Say so, and give `docker rmi fwa-agent:local-<sha>` to remove it.

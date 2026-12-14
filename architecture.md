@@ -152,3 +152,33 @@ flowchart LR
 | CI (GitHub Actions) | Gates every PR; pushes `sha-<commit>` image on `main` | Push images from PRs, use secrets beyond `GITHUB_TOKEN` |
 | GitOps Agent | Opens a PR changing `newTag` in `deploy/kustomization.yaml`; reports Argo CD status | Merge, approve, push to `main`, change the cluster |
 | Argo CD | Syncs `deploy/` on `main` to the cluster | Prune resources (protects the audit log) |
+
+## 7. Coordination: `/deliver` (spec 004)
+
+The agents don't call each other. The developer's Claude Code session runs `/deliver <feature> <task>`, which calls them in a fixed order and does the git and GitHub steps. Each agent keeps its lane. Details: [specs/004-deliver-pipeline/spec.md](specs/004-deliver-pipeline/spec.md).
+
+```mermaid
+flowchart TB
+  START["/deliver 001 T060"] --> PRE{"clean tree,<br/>task + IDs exist?"}
+  PRE -- no --> STOP0[STOP, nothing written]
+  PRE -- yes --> PLAN[Plan, person says OK]
+  PLAN --> TW["Test Writer<br/>failing tests"] --> IMP["Implement<br/>max attempts from config"]
+  IMP --> CR["Code Review Agent<br/>github-code-review skill<br/>P0 to P3 + JSON"]
+  CR --> BA["Build Agent<br/>CI gates + JSON"]
+  BA --> PR["commit, push,<br/>DRAFT PR"]
+  PR --> POST["tools/post_review.py<br/>inline PR comments"]
+  POST --> V{"P0/P1 finding<br/>or gate not PASS?"}
+  V -- yes --> BLK["label blocked, stay draft<br/>Review gate check fails<br/>GitHub notifies developer"]
+  V -- no --> OK["ready for review<br/>reviewers requested"]
+  OK --> HUM[Person merges] --> GA[GitOps Agent PR] --> ARGO[Argo CD deploys]
+  BLK -. fix, rerun /deliver .-> CR
+```
+
+| Gate | Where | Stops what |
+|---|---|---|
+| Preconditions | `/deliver` step 0 | Any write |
+| Tests red after max attempts | `/deliver` step 3 | Nothing yet: still reviewed and built, so the PR is blocked |
+| P0/P1 finding (`block_on`) | `tools/post_review.py` | PR stays draft, `Review gate` fails |
+| Build gate not PASS | `tools/post_review.py` | PR stays draft, `Review gate` fails |
+| CI (lint, tests, image) | GitHub Actions | Merge, when required in branch protection |
+| Human approval | GitHub | Merge, always |

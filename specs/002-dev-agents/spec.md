@@ -43,12 +43,12 @@ Two subagents run inside the team's coding assistant. They need no API key beyon
 | FR-214 | The agent shall check code quality: naming, duplication, complexity, type hints. |
 | FR-215 | The agent shall check security: injection, secrets, unsafe file handling, MCP tools read-only. |
 | FR-216 | The agent shall run tests and lint. |
-| FR-217 | The agent shall report findings as Blockers, Should fix and Nice to have, each with file, line and suggested fix. |
+| FR-217 | The agent shall report findings with the `github-code-review` skill's severities P0 to P3, each with file, line, the defect lines and a suggested fix, and end with the JSON block defined in spec 004 FR-413. (Changed 2026-12-14 by spec 004. Was: Blockers, Should fix, Nice to have.) |
 | FR-218 | The agent shall not edit any file. |
 
 - AC-217-1: Every finding shall include severity, `file:line` and a suggested fix.
 - AC-218-1: When the agent finishes, `git status` shall show no change made by the agent.
-- AC-213-1: When a change contains a numeric threshold literal in rule code, the agent shall report a Blocker citing Constitution Article V.
+- AC-213-1: When a change contains a numeric threshold literal in rule code, the agent shall report a finding of at least P1 citing Constitution Article V.
 
 ## 5. Measures (Day 8)
 
