@@ -20,6 +20,8 @@ Keep a short running status for the developer: one line per step, `OK` or `STOP`
 Read the constitution, the task, its requirement IDs and acceptance criteria, and `plan.md`. Show a short plan: files to change, config keys used, tests expected. **Wait for the developer's OK.**
 
 ## 2. Tests first (Article VII)
+**Rerun on the same branch:** if the task's tests already exist and the branch already has the task's commits, skip steps 2 and 3 unless the fixes changed behavior. In that case update the tests first with the test-writer, then go to step 3.
+
 Use the **test-writer** agent for the task's acceptance criteria. Run the new tests and confirm they fail for the expected reason (missing behavior, not a syntax or import error in the test). If they already pass, say so and ask whether to continue.
 
 ## 3. Implement (FR-404)
@@ -36,7 +38,7 @@ Use the **build-agent**. Save its fenced `json` block to `.deliver/<task id>/bui
 ## 6. Record and push (FR-405, FR-407)
 1. Append every finding to `specs/<feature>/review.md` in the "Agent findings" table (date, `Code Review Agent`, `[Px] title` with `file:line`, severity, resolution left blank for a person). Add a row for the Build Agent's overall result. Commit: `<task id>: record agent review`.
 2. `git push -u REMOTE <branch>`.
-3. If a PR already exists for this branch (`gh pr view --repo <canonical_repo> --json number,isDraft`), reuse it. Otherwise open one as a **draft**: `gh pr create --repo <canonical_repo> --base <base> --draft --title "<task id>: <summary>" --body-file <temp file outside the repo>`. Body: the task and requirement IDs, what changed, the test summary, and "A person must review and merge this PR."
+3. If an open PR already exists for this branch (`gh pr view <branch> --repo <canonical_repo> --json number,isDraft,state`, with `state` = `OPEN`), reuse it. Otherwise open one as a **draft**: `gh pr create --repo <canonical_repo> --base <base> --head <branch> --draft --title "<task id>: <summary>" --body-file <temp file outside the repo>`. Body: the task and requirement IDs, what changed, the test summary, and "A person must review and merge this PR."
 
 ## 7. Post the PR review and set the verdict (FR-421 to FR-426)
 Run:
@@ -49,12 +51,14 @@ python tools/post_review.py --repo <canonical_repo> --pr <number> \
 - **Exit 0 (clean):** the review is posted, the `blocked` label removed, the PR marked ready, and reviewers in CONFIG requested.
 - **Exit 3 (blocked):** the review is posted, the PR labelled `blocked` and kept as a draft. The `Review gate` check fails, and GitHub notifies the developer.
 - **Exit 2 (bad input):** nothing was posted. Show the error. STOP.
+- **Exit 4 (GitHub step failed):** the PR may be partly updated. When the verdict was blocked, the label and draft were applied first, so the PR fails closed. Show stderr and STOP. The developer checks the PR, then reruns.
+- **Any other exit:** STOP, show stderr, and tell the developer the PR state may be partial.
 
 ## 8. Report to the developer
 - Verdict: **CLEAN** or **BLOCKED**, and the PR link.
 - Each step's status line from above.
 - Findings count per severity. For each P0 and P1: title and `file:line`.
 - Build gates that were not PASS.
-- If blocked: "Fix the findings and run `/deliver <feature> <task id>` again on this branch. The rerun reuses the PR and clears `blocked` if it comes back clean. A person may also remove the label after deciding a finding is a false alarm."
+- If blocked: "Fix the findings, commit the fixes, and run `/deliver <feature> <task id>` again on this branch. The rerun reuses the PR and clears `blocked` if it comes back clean. A person may also remove the label after deciding a finding is a false alarm."
 - If clean: "A person reviews and merges. After merge, use the gitops-agent to deploy."
 - Leave the task `[~]` in `tasks.md`. A person marks it `[x]` after the merge.

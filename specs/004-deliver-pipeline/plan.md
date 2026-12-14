@@ -56,9 +56,10 @@ sequenceDiagram
 ```python
 SEVERITIES = ("P0", "P1", "P2", "P3")
 GATE_RESULTS = ("PASS", "FAIL", "SKIPPED")
-EXIT_CLEAN, EXIT_BAD_INPUT, EXIT_BLOCKED = 0, 2, 3
+EXIT_CLEAN, EXIT_BAD_INPUT, EXIT_BLOCKED, EXIT_GH_ERROR = 0, 2, 3, 4
 
 class InputError(ValueError): ...           # message names the field or value at fault
+class GhError(RuntimeError): ...            # a gh call failed; message names the command
 
 @dataclass(frozen=True)
 class Finding:  severity: str; title: str; file: str; line: int | None; what: str; defect_lines: tuple[str, ...]; fix: str
@@ -81,6 +82,7 @@ Runner = Callable[[list[str], str | None], str]        # (args, stdin) -> stdout
 class GitHub:                                          # all gh calls; runner injected for tests
     def __init__(self, repo: str, runner: Runner = run_gh) -> None
     def pr_patches(self, pr: int) -> dict[str, str | None]
+    def pr_state(self, pr: int) -> tuple[bool, frozenset[str]]   # (is_draft, labels)
     def post_review(self, pr: int, payload: dict) -> None
     def mark_blocked(self, pr: int, label: str) -> None
     def mark_clean(self, pr: int, label: str, reviewers: tuple[str, ...]) -> None
@@ -100,7 +102,9 @@ CLI: `python tools/post_review.py --repo OWNER/NAME --pr N --findings F.json --b
 | Blocked | `gh pr edit {pr} --repo {repo} --add-label {label}`, then `gh pr ready {pr} --repo {repo} --undo` |
 | Clean | `gh pr edit {pr} --repo {repo} --remove-label {label}`, `gh pr ready {pr} --repo {repo}`, `gh pr edit {pr} --repo {repo} --add-reviewer a,b` |
 
-`gh pr ready --undo` on a PR already in draft, and `--remove-label` for a label not on the PR, can return an error. The tool treats those two cases as success.
+| PR state | `gh pr view {pr} --repo {repo} --json isDraft,labels` |
+
+`mark_blocked` and `mark_clean` call `pr_state` first and run only the commands that change something: no `ready --undo` on a draft, no `--remove-label` when the label is absent, no `ready` on a ready PR (AC-425-1). Any `gh` error raises `GhError`; `main` turns it into exit 4 (AC-426-2). Order in `main`: blocked means `mark_blocked` then `post_review` (fail closed); clean means `post_review` then `mark_clean`.
 
 ## 4. Key decisions
 - **One review run, two outputs.** The same findings feed `review.md` (code review) and the PR comments (PR review). Running the skill twice on the same diff would cost twice and could disagree with itself.

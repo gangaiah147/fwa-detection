@@ -132,25 +132,56 @@ def render_labels(expr_value: str, labels: list[str]) -> str | None:
     return None
 
 
-def run_gate(labels: list[str], workdir: Path) -> int:
+JQ_SHIM = """#!/usr/bin/env bash
+# Test-only stand-in for `jq -er '.<key>' <file>`: prints the top-level key with no trailing newline.
+exec "{python}" -c 'import json, sys
+args = [a for a in sys.argv[1:] if not a.startswith("-")]
+key, path = args[0].lstrip("."), args[1]
+with open(path, encoding="utf-8") as f:
+    sys.stdout.write(str(json.load(f)[key]))' "$@"
+"""
+
+
+def write_workdir_config(workdir: Path, label: str) -> None:
+    """Write .claude/deliver.json into the stand-in checkout: the real settings with blocked_label overridden."""
+    with open(DELIVER_CONFIG_PATH, encoding="utf-8") as f:
+        data = json.load(f)
+    data["blocked_label"] = label
+    (workdir / ".claude").mkdir(parents=True, exist_ok=True)
+    (workdir / ".claude" / "deliver.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def jq_shim_dir(workdir: Path) -> Path | None:
+    """If jq is not installed, put a jq shim in a bin dir next to the checkout and return that dir."""
+    if shutil.which("jq") is not None:
+        return None
+    bindir = workdir.parent / f"{workdir.name}-bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    shim = bindir / "jq"
+    shim.write_text(JQ_SHIM.format(python=Path(sys.executable).as_posix()), encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    return bindir
+
+
+def run_gate(labels: list[str], workdir: Path, config_label: str = "blocked") -> int:
     """Run the gate step(s) in workdir with a rendered label env var; return the first non-zero exit code.
 
-    workdir stands in for the checkout. If jq is installed, .claude/deliver.json is copied into it so the script
-    reads the label from config; otherwise the copy is left out and a script that reads it with jq must use its
-    own fallback.
+    workdir stands in for the checkout. .claude/deliver.json is always written into it with `config_label`, so
+    the script's config branch always runs. When jq is not installed, a small jq shim is put first on PATH.
     """
     bash = find_bash()
     if bash is None:
         pytest.skip("no POSIX bash available")
     steps = gate_steps()
     assert steps, "no run step in the Review gate job reads the labels env var"
-    if shutil.which("jq") is not None:
-        (workdir / ".claude").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(DELIVER_CONFIG_PATH, workdir / ".claude" / "deliver.json")
+    write_workdir_config(workdir, config_label)
+    shim = jq_shim_dir(workdir)
     code = 0
     for step in steps:
         script = str(step["run"])
         env = dict(os.environ)
+        if shim is not None:
+            env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         for k, v in merged_env(step).items():
             if LABELS_EXPR in v:
                 rendered = render_labels(v, labels)
@@ -206,10 +237,28 @@ def test_ac_431_1_script_tests_label_env_for_blocked() -> None:
 def test_ac_431_1_script_exit_code_by_labels(labels: list[str], fails: bool, tmp_path: Path) -> None:
     """AC-431-1: the gate script fails when the labels include `blocked` and passes when they don't.
 
-    Lookalike labels that only contain the word (for example `not-blocked`) must not fail the gate.
+    The checkout's .claude/deliver.json sets blocked_label to `blocked`, so the config branch runs. Lookalike labels
+    that only contain the word (for example `not-blocked`) must not fail the gate.
     """
-    assert blocked_label() == "blocked", "parametrized cases assume the configured blocked_label is `blocked`"
-    code = run_gate(labels, tmp_path)
+    code = run_gate(labels, tmp_path, config_label="blocked")
+    assert (code != 0) is fails, f"labels={labels} exit={code}"
+
+
+@pytest.mark.parametrize(
+    ("labels", "fails"),
+    [
+        (["agent-blocked"], True),
+        (["enhancement", "agent-blocked"], True),
+        (["blocked"], False),
+        (["agent-blocked-later"], False),
+        ([], False),
+    ],
+    ids=["configured_label", "configured_among_others", "default_label_only", "lookalike", "no_labels"],
+)
+def test_ac_431_1_script_uses_configured_label(labels: list[str], fails: bool, tmp_path: Path) -> None:
+    """AC-431-1 / FR-428: with blocked_label `agent-blocked` in the checkout's config, the gate fails on that label
+    and passes on the default `blocked`, proving the label comes from config and not from the script's fallback."""
+    code = run_gate(labels, tmp_path, config_label="agent-blocked")
     assert (code != 0) is fails, f"labels={labels} exit={code}"
 
 

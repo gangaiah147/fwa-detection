@@ -7,7 +7,7 @@ Usage:
     python tools/post_review.py --repo OWNER/NAME --pr N --findings F.json --build B.json \
         [--config .claude/deliver.json] [--dry-run]
 
-Exit codes: 0 clean, 3 blocked, 2 bad input (nothing posted).
+Exit codes: 0 clean, 3 blocked, 2 bad input (nothing posted), 4 a GitHub step failed.
 Developer tooling only: not part of the FWA Detection Agent product.
 """
 
@@ -25,14 +25,14 @@ from typing import Any
 
 SEVERITIES = ("P0", "P1", "P2", "P3")
 GATE_RESULTS = ("PASS", "FAIL", "SKIPPED")
-EXIT_CLEAN, EXIT_BAD_INPUT, EXIT_BLOCKED = 0, 2, 3
+EXIT_CLEAN, EXIT_BAD_INPUT, EXIT_BLOCKED, EXIT_GH_ERROR = 0, 2, 3, 4
 DEFAULT_CONFIG = Path(".claude/deliver.json")
 ARTICLE_VIII_LINE = "A person must review and merge this PR. Agent findings are advice (Article VIII)."
 LABEL_COLOR = "B60205"
 GH_TIMEOUT_SECONDS = 60
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+$")  # no "." or ".." segment
 
 
 class InputError(ValueError):
@@ -168,8 +168,11 @@ def parse_build(text: str) -> BuildReport:
     overall = _field(raw, "overall", str, "build")
     if overall not in ("PASS", "FAIL"):
         raise InputError(f"build: unknown overall '{overall}' (expected PASS or FAIL)")
+    raw_gates = _field(raw, "gates", list, "build")
+    if not raw_gates:
+        raise InputError("build: field 'gates' must not be empty")
     gates = []
-    for i, item in enumerate(_field(raw, "gates", list, "build")):
+    for i, item in enumerate(raw_gates):
         where = f"build.gates[{i}]"
         if not isinstance(item, dict):
             raise InputError(f"{where}: must be an object")
@@ -190,7 +193,10 @@ def commentable_lines(patch: str | None) -> set[int]:
     if not patch:
         return lines
     new_line: int | None = None
-    for row in patch.splitlines():
+    for row in patch.split("\n"):  # not splitlines(): form feed or U+2028 inside a line must not split it
+        row = row.removesuffix("\r")
+        if not row and new_line is None:
+            continue
         header = _HUNK.match(row)
         if header:
             new_line = int(header.group(1))
@@ -273,15 +279,21 @@ def build_review(findings: list[Finding], build: BuildReport, patches: dict[str,
 Runner = Callable[[list[str], str | None], str]
 
 
+def _describe(args: list[str]) -> str:
+    """Short command text for error messages. Arguments never hold the token: gh reads it from its own store."""
+    text = " ".join(args)
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
 def run_gh(args: list[str], stdin: str | None = None) -> str:
     """Run gh with an argument list, never a shell (FR-427). Raises GhError on a non-zero exit."""
     try:
         done = subprocess.run(args, input=stdin, capture_output=True, text=True, check=True,
                               timeout=GH_TIMEOUT_SECONDS)
     except subprocess.CalledProcessError as exc:
-        raise GhError(f"{' '.join(args[:3])} failed: {exc.stderr.strip()}") from exc
+        raise GhError(f"{_describe(args)} failed: {(exc.stderr or '').strip()}") from exc
     except subprocess.TimeoutExpired as exc:
-        raise GhError(f"{' '.join(args[:3])} timed out after {GH_TIMEOUT_SECONDS} s") from exc
+        raise GhError(f"{_describe(args)} timed out after {GH_TIMEOUT_SECONDS} s") from exc
     return done.stdout
 
 
@@ -290,7 +302,17 @@ class GitHub:
 
     def __init__(self, repo: str, runner: Runner = run_gh) -> None:
         self.repo = repo
-        self._run = runner
+        self._runner = runner
+
+    def _run(self, args: list[str], stdin: str | None) -> str:
+        """Run one gh command; every failure names the command (AC-426-2)."""
+        try:
+            return self._runner(args, stdin)
+        except GhError as exc:
+            described = _describe(args)
+            if str(exc).startswith(described):
+                raise
+            raise GhError(f"{described}: {exc}") from exc
 
     def pr_patches(self, pr: int) -> dict[str, str | None]:
         out = self._run(["gh", "api", "--paginate", f"repos/{self.repo}/pulls/{pr}/files",
@@ -306,22 +328,30 @@ class GitHub:
         self._run(["gh", "api", "-X", "POST", f"repos/{self.repo}/pulls/{pr}/reviews", "--input", "-"],
                   json.dumps(payload))
 
+    def pr_state(self, pr: int) -> tuple[bool, frozenset[str]]:
+        """(is_draft, label names) of the PR."""
+        out = self._run(["gh", "pr", "view", str(pr), "--repo", self.repo, "--json", "isDraft,labels"], None)
+        data = json.loads(out)
+        return bool(data["isDraft"]), frozenset(label["name"] for label in data.get("labels") or [])
+
     def mark_blocked(self, pr: int, label: str) -> None:
-        self._run(["gh", "label", "create", label, "--repo", self.repo, "--color", LABEL_COLOR, "--force"], None)
-        self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--add-label", label], None)
-        self._tolerate(["gh", "pr", "ready", str(pr), "--repo", self.repo, "--undo"])  # may already be draft
+        """Label the PR and put it in draft, changing only what differs (FR-425, AC-425-1)."""
+        is_draft, labels = self.pr_state(pr)
+        if label not in labels:
+            self._run(["gh", "label", "create", label, "--repo", self.repo, "--color", LABEL_COLOR, "--force"], None)
+            self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--add-label", label], None)
+        if not is_draft:
+            self._run(["gh", "pr", "ready", str(pr), "--repo", self.repo, "--undo"], None)
 
     def mark_clean(self, pr: int, label: str, reviewers: tuple[str, ...]) -> None:
-        self._tolerate(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--remove-label", label])  # may be absent
-        self._run(["gh", "pr", "ready", str(pr), "--repo", self.repo], None)
+        """Remove the label, mark ready, request reviewers, changing only what differs (FR-425, AC-425-1)."""
+        is_draft, labels = self.pr_state(pr)
+        if label in labels:
+            self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--remove-label", label], None)
+        if is_draft:
+            self._run(["gh", "pr", "ready", str(pr), "--repo", self.repo], None)
         if reviewers:
             self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--add-reviewer", ",".join(reviewers)], None)
-
-    def _tolerate(self, args: list[str]) -> None:
-        try:
-            self._run(args, None)
-        except GhError as exc:
-            sys.stderr.write(f"note: {exc}\n")
 
 
 # --------------------------------------------------------------------------------------------- CLI
@@ -354,6 +384,8 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], GitHub] 
         if args.pr < 1:
             raise InputError("--pr must be a positive number")
         config = load_config(args.config)
+        if args.repo != config.canonical_repo:
+            raise InputError(f"--repo '{args.repo}' is not canonical_repo '{config.canonical_repo}' in {args.config}")
         findings = parse_findings(_read(args.findings))
         build = parse_build(_read(args.build))
     except (InputError, OSError) as exc:
@@ -361,18 +393,28 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], GitHub] 
         return EXIT_BAD_INPUT
 
     blocked = is_blocked(findings, build, config)
-    gh = github_factory(args.repo)
-    payload = build_review(findings, build, gh.pr_patches(args.pr), config)
     verdict = "BLOCKED" if blocked else "CLEAN"
-    if args.dry_run:
-        sys.stdout.write(json.dumps(payload, indent=2) + f"\nverdict: {verdict}\n")
-        return EXIT_BLOCKED if blocked else EXIT_CLEAN
+    gh = github_factory(args.repo)
+    step = "pr_patches"
+    try:
+        payload = build_review(findings, build, gh.pr_patches(args.pr), config)
+        if args.dry_run:
+            sys.stdout.write(json.dumps(payload, indent=2) + f"\nverdict: {verdict}\n")
+            return EXIT_BLOCKED if blocked else EXIT_CLEAN
+        if blocked:  # fail closed: block the PR before posting, so a later failure leaves it blocked (FR-426)
+            step = "mark_blocked"
+            gh.mark_blocked(args.pr, config.blocked_label)
+            step = "post_review"
+            gh.post_review(args.pr, payload)
+        else:
+            step = "post_review"
+            gh.post_review(args.pr, payload)
+            step = "mark_clean"
+            gh.mark_clean(args.pr, config.blocked_label, config.reviewers)
+    except (GhError, json.JSONDecodeError, KeyError) as exc:
+        sys.stderr.write(f"GitHub step '{step}' failed, PR #{args.pr} may be partly updated: {exc}\n")
+        return EXIT_GH_ERROR
 
-    gh.post_review(args.pr, payload)
-    if blocked:
-        gh.mark_blocked(args.pr, config.blocked_label)
-    else:
-        gh.mark_clean(args.pr, config.blocked_label, config.reviewers)
     sys.stdout.write(f"PR #{args.pr}: {verdict}. {len(payload['comments'])} inline comment(s), "
                      f"{len(findings) - len(payload['comments'])} in the review body.\n")
     return EXIT_BLOCKED if blocked else EXIT_CLEAN

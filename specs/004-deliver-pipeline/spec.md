@@ -61,12 +61,12 @@ No agent changes role. The Test Writer still writes only under `tests/`. The Cod
 
 | ID | Requirement |
 |---|---|
-| FR-421 | The tool shall reject a findings or build file that is not valid JSON, has an unknown severity or gate result, or lacks a required field, and name the field. |
+| FR-421 | The tool shall reject a findings or build file that is not valid JSON, has an unknown severity or gate result, lacks a required field, or has an empty `gates` list, and name the field. It shall reject a `--repo` that is not `canonical_repo` in `.claude/deliver.json`. |
 | FR-422 | The PR shall be **blocked** when any finding's severity is in `block_on` in `.claude/deliver.json`, or the build `overall` is not `PASS`, or any gate is not `PASS`. Otherwise it is **clean**. |
 | FR-423 | The tool shall post one PR review with event `COMMENT`. Each finding whose file and line are in the PR diff becomes an inline comment on that line. Every other finding is listed in the review body. No finding is dropped. |
 | FR-424 | The review body shall show the verdict, a table of build gates, the count of findings per severity, the `block_on` setting, and the line "A person must review and merge this PR. Agent findings are advice (Article VIII)." |
-| FR-425 | On **blocked**, the tool shall add the label `blocked` and leave or put the PR in draft. On **clean**, it shall remove `blocked`, mark the PR ready for review and request the reviewers in `.claude/deliver.json` (`reviewers`). |
-| FR-426 | The tool shall exit 0 when clean, 3 when blocked, and 2 on bad input, without posting anything on bad input. |
+| FR-425 | The tool shall read the PR's draft state and labels first, and change only what differs. On **blocked**, it shall add the label `blocked` (creating it if needed) and put the PR in draft. On **clean**, it shall remove `blocked`, mark the PR ready for review and request the reviewers in `.claude/deliver.json` (`reviewers`). It shall not ignore any `gh` error. |
+| FR-426 | The tool shall exit 0 when clean, 3 when blocked, 2 on bad input (nothing posted), and 4 when a GitHub step fails. When blocked, it shall apply the label and draft state **before** posting the review, so a failure leaves the PR blocked (fail closed). |
 | FR-427 | The tool shall call `gh` with an argument list, never through a shell, and shall not print or log the GitHub token. |
 | FR-428 | Thresholds and lists (`block_on`, `reviewers`, `max_implement_attempts`, `blocked_label`) shall come from `.claude/deliver.json`, not code. |
 
@@ -89,7 +89,9 @@ GitHub does not notify you of your own comments or labels. That's why the failin
 
 ## 8. Acceptance criteria
 
-- AC-401-1: When the working tree has uncommitted changes, `/deliver` shall stop before writing any file.
+- AC-401-1: When the working tree has uncommitted changes, `/deliver` shall stop before writing any file. (Checked statically: the `git status --porcelain` precondition comes before the Test Writer step in `deliver.md`.)
+- AC-403-1: `deliver.md` shall run test-writer, then implementation, then code-reviewer, then build-agent, in that order.
+- AC-406-1: `deliver.md` shall forbid merge, approve, force-push and pushing to the base branch.
 - AC-422-1: When the findings contain one finding whose severity is in `block_on`, the verdict shall be blocked.
 - AC-422-2: When every finding's severity is outside `block_on` and every gate is `PASS`, the verdict shall be clean.
 - AC-422-3: When there are no findings and one gate is `FAIL` or `SKIPPED`, the verdict shall be blocked.
@@ -97,6 +99,11 @@ GitHub does not notify you of your own comments or labels. That's why the failin
 - AC-423-2: The number of inline comments plus the number of findings listed in the body shall equal the number of findings.
 - AC-424-1: The review body shall contain the verdict, every gate with its result, and the Article VIII line.
 - AC-421-1: When a finding has severity `P5`, or lacks `file`, the tool shall exit 2, name the problem and post nothing.
+- AC-421-2: When the build report has an empty `gates` list, the tool shall exit 2 and name `gates`.
+- AC-421-3: When `--repo` differs from `canonical_repo`, or a segment is `.` or `..`, the tool shall exit 2 and post nothing.
+- AC-423-3: When an added line contains a form feed or U+2028, the new-side line numbers after it shall not shift.
+- AC-425-1: When the PR is already a draft, the blocked path shall not run `gh pr ready --undo`. When the label is absent, the clean path shall not run `--remove-label`. When the PR is ready, the clean path shall not run `gh pr ready`.
+- AC-426-2: When any `gh` call fails, the tool shall exit 4 with a message naming the step. When blocked, the label and draft calls shall come before the review post.
 - AC-426-1: When blocked, the tool shall exit 3, and when clean, exit 0.
 - AC-427-1: Every `gh` call shall pass a list of arguments to `subprocess.run` with no `shell=True`.
 - AC-431-1: The `Review gate` workflow shall fail when the labels include `blocked` and pass when they don't.
@@ -119,3 +126,4 @@ Running `/deliver` in CI (it would need an API key). Teams or Slack messages. Au
 | Date | Change |
 |---|---|
 | 2026-12-14 | First draft. Review standard is the `github-code-review` skill with P0 to P3 severities; P0 and P1 block by default. |
+| 2026-12-14 | After the first `/deliver`-style review of this feature (PR #2): exit 4 and fail-closed order (FR-426), state-based label and draft changes (FR-425), repo and empty-gates checks (FR-421). Added AC-421-2, AC-421-3, AC-423-3, AC-425-1, AC-426-2, AC-403-1, AC-406-1. |

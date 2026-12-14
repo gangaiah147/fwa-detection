@@ -19,7 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.base.sha }}  # trusted base config: a PR can't rename the label to skip the gate
+          # Base config, so a PR can't rename the label. A PR can still edit this workflow file itself:
+          # CODEOWNERS plus required code-owner review on main covers that (spec 004 T411).
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: .claude/deliver.json
           sparse-checkout-cone-mode: false
