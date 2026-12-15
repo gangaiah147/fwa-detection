@@ -3,5 +3,17 @@
   "reviewers": [],
   "blocked_label": "blocked",
   "max_implement_attempts": 3,
-  "canonical_repo": "gangaiah147/fwa-detection"
+  "canonical_repo": "gangaiah147/fwa-detection",
+  "ci_review": {
+    "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "openai/gpt-oss-120b",
+    "api_key_env": "GROQ_API_KEY",
+    "max_tokens": 8000,
+    "temperature": 0.2,
+    "timeout_seconds": 300,
+    "max_diff_chars": 60000,
+    "blocked_label": "ai-blocked",
+    "truncation_severity": "P1",
+    "exclude_paths": ["data/*", "samples/*", "*.csv", "*.jsonl", ".env*", "*.lock"]
+  }
 }

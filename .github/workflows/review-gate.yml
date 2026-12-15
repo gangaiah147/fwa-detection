@@ -1,6 +1,10 @@
-# Review gate (spec 004, FR-431 to FR-433). Fails while the PR carries the "blocked" label, which
-# tools/post_review.py adds when the review has a P0/P1 finding or a build gate is not PASS.
-# A person clears the label after fixing the findings, or after deciding they are false alarms.
+# Review gate (spec 004 FR-431 to FR-433, spec 005 FR-521 to FR-527).
+# Job "AI review": the CI Review Agent. Runs tools/ci_review.py from the BASE commit, sends the PR diff to the
+#   LLM set in .claude/deliver.json `ci_review`, posts the findings, and labels the PR `ai-blocked` on P0/P1.
+# Job "Review gate": runs after it and fails when "AI review" failed, or the PR carries `blocked` (set by
+#   /deliver) or `ai-blocked` (set by "AI review"). Labels are read live, because labels added with this
+#   workflow's token don't start a new run.
+# A person clears a label after fixing the findings, or after deciding they are false alarms.
 # Make "Review gate" a required check on main (spec 004 T411).
 name: review-gate
 
@@ -11,34 +15,106 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
-  gate:
-    name: Review gate
+  ai-review:
+    name: AI review
+    if: >-
+      (github.event.action == 'opened' || github.event.action == 'reopened'
+      || github.event.action == 'synchronize' || github.event.action == 'ready_for_review')
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write  # post the review
+      issues: write         # create and set the ai-blocked label
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          # Base config, so a PR can't rename the label. A PR can still edit this workflow file itself:
+          # Base commit: a PR's Python changes don't run with the API key (FR-522). A same-repo PR can still
+          # edit this workflow file; see spec 005 section 5.
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Review the PR diff
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ ! -f tools/ci_review.py ]]; then
+            echo "::warning::tools/ci_review.py is not on the base branch yet; skipping the AI review."
+            exit 0
+          fi
+          rc=0
+          python3 tools/ci_review.py --repo "$REPO" --pr "$PR" || rc=$?
+          if [[ $rc -eq 3 ]]; then
+            echo "::notice::Blocking findings: the PR is labelled ai-blocked and the review is posted. Review gate will fail."
+            exit 0
+          fi
+          exit $rc
+
+  gate:
+    name: Review gate
+    needs: ai-review
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read  # look up the head commit's AI review on label events (FR-525)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # Base config, so a PR can't rename the labels. A PR can still edit this workflow file itself:
           # CODEOWNERS plus required code-owner review on main covers that (spec 004 T411).
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: .claude/deliver.json
           sparse-checkout-cone-mode: false
 
-      - name: Fail while the PR is labelled blocked
+      - name: Fail on a failed AI review or a blocking label
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          AI_REVIEW_RESULT: ${{ needs.ai-review.result }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
-          # FR-428: label name from config. Fallback only for the PR that first adds the config to the base branch.
-          if [[ -f .claude/deliver.json ]]; then
-            BLOCKED_LABEL=$(jq -er '.blocked_label' .claude/deliver.json)
-          else
-            BLOCKED_LABEL=blocked
-            echo "::warning::.claude/deliver.json not on the base branch yet; using label '$BLOCKED_LABEL'."
-          fi
-          if [[ ",$LABELS," == *",$BLOCKED_LABEL,"* ]]; then
-            echo "::error::This PR is labelled '$BLOCKED_LABEL': the agent review found a blocking issue or a build gate failed. See the review comments, fix them, then remove the label."
+          # Allowlist (FR-525): anything but success or skipped (failure, cancelled) fails.
+          if [[ "$AI_REVIEW_RESULT" != "success" && "$AI_REVIEW_RESULT" != "skipped" ]]; then
+            echo "::error::The AI review job ended '$AI_REVIEW_RESULT': the LLM or GitHub call failed. See its log, then re-run the workflow."
             exit 1
           fi
-          echo "No '$BLOCKED_LABEL' label. Review gate passed."
+          # Label and draft events skip the AI review. Pass only if the head commit already has a successful one.
+          if [[ "$AI_REVIEW_RESULT" == "skipped" ]]; then
+            CONCLUSION=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs" --paginate \
+              --jq '[.check_runs[] | select(.name == "AI review" and .status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // ""')
+            if [[ "$CONCLUSION" != "success" ]]; then
+              echo "::error::No successful AI review on the head commit (latest: '${CONCLUSION:-none}'). Re-run the workflow for the latest commit, or push again."
+              exit 1
+            fi
+          fi
+          # FR-428: label names from config. Fallbacks only for the PR that first adds the config to the base.
+          if [[ -f .claude/deliver.json ]]; then
+            BLOCKED_LABEL=$(jq -er '.blocked_label' .claude/deliver.json)
+            CI_LABEL=$(jq -r '.ci_review.blocked_label // "ai-blocked"' .claude/deliver.json)
+          else
+            BLOCKED_LABEL=blocked
+            CI_LABEL=ai-blocked
+            echo "::warning::.claude/deliver.json not on the base branch yet; using labels '$BLOCKED_LABEL' and '$CI_LABEL'."
+          fi
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+          while IFS= read -r label; do
+            if [[ "$label" == "$BLOCKED_LABEL" || "$label" == "$CI_LABEL" ]]; then
+              echo "::error::This PR is labelled '$label': a review found a blocking issue or a build gate failed. See the review comments, fix them, then remove the label."
+              exit 1
+            fi
+          done <<< "$LABELS"
+          echo "No '$BLOCKED_LABEL' or '$CI_LABEL' label. Review gate passed."

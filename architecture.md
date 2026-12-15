@@ -182,3 +182,25 @@ flowchart TB
 | Build gate not PASS | `tools/post_review.py` | PR stays draft, `Review gate` fails |
 | CI (lint, tests, image) | GitHub Actions | Merge, when required in branch protection |
 | Human approval | GitHub | Merge, always |
+
+## 8. CI AI review on every PR (spec 005)
+
+A second reviewer runs in GitHub Actions on every same-repo PR, with no developer session. It is the job `AI review` in `.github/workflows/review-gate.yml`, running `tools/ci_review.py` from the base commit. It sends the PR diff (data folders excluded), the `github-code-review` skill and the `CLAUDE.md` hard rules to an LLM over an OpenAI-compatible API (Groq by default, set in `.claude/deliver.json` `ci_review`), and posts the findings through the same code as `/deliver`. The FWA Detection Agent itself still uses no LLM. Details: [specs/005-ci-ai-review/spec.md](specs/005-ci-ai-review/spec.md).
+
+```mermaid
+flowchart LR
+  PR[PR opened or new commits] --> AI["AI review job<br/>tools/ci_review.py<br/>Groq, P0 to P3"]
+  AI --> POST["one PR review<br/>inline comments"]
+  AI --> V{"P0/P1?"}
+  V -- yes --> LBL["label ai-blocked<br/>job fails"]
+  V -- no --> CLR["remove ai-blocked"]
+  LBL --> GATE["Review gate<br/>fails on AI review failure,<br/>blocked or ai-blocked"]
+  CLR --> GATE
+```
+
+| Reviewer | Where it runs | Model | Label it owns |
+|---|---|---|---|
+| Code Review Agent (`/deliver`) | Developer's Claude Code session | Claude, through the developer's plan | `blocked` |
+| CI Review Agent | GitHub Actions | Groq `openai/gpt-oss-120b` (config) | `ai-blocked` |
+
+Each reviewer only adds or removes its own label, so neither can clear a block the other set.
