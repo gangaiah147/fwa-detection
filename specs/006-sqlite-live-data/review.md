@@ -24,3 +24,17 @@ Result: changes requested. 1327 tests pass, ruff clean. Deployed to Rancher as `
 | 14 | P3 | Console may open the DB before the API creates it; WAL switch not checked | db-console/Dockerfile, db.py | Open |
 
 After fixes (round 1): 1360 tests pass, ruff clean. Added `POST /thresholds/reload` (FR-617) at the owner's request. Redeployed as `fwa-agent:local-006b` and smoke-tested on Rancher. Findings 5, 6, 7, 10, 13, 14 (P3) still open.
+
+## Agent findings (/deliver T611, 48341f6, base 005-ci-ai-review)
+
+| Date | Source | Finding | Severity | Resolution |
+|---|---|---|---|---|
+| 2026-12-16 | Code Review Agent | [P1] A conflicting config_values path raises an uncaught TypeError, so the agent crash-loops at startup and both reloads return 500 with no audit entry (`src/fwa_agent/config_repo.py:59`) | P1 | |
+| 2026-12-16 | Code Review Agent | [P2] An upload fails with 500 and no audit entry when the console holds the write lock, and every upload takes a write lock after any live edit (`src/fwa_agent/pipeline.py:229`) | P2 | |
+| 2026-12-16 | Code Review Agent | [P3] Nested transaction() has no savepoint (`src/fwa_agent/db.py:58`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] A failed COMMIT or ROLLBACK can wedge the shared connection (`src/fwa_agent/db.py:75`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] apply_schema inside a transaction commits it (`src/fwa_agent/db.py:54`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] Reference-table config keys accept any reference table, so the explanation can name the wrong one (`src/fwa_agent/config.py:119`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] reference_repo builds its own SELECT instead of using a Database helper (`src/fwa_agent/reference_repo.py:81`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] The console may open the DB before the API creates it, and the WAL switch is not checked (`deploy/db-console/Dockerfile:17`) | P3 | |
+| 2026-12-16 | Build Agent | Overall PASS: lint, 1360 tests (97% coverage), image, eval labels absent, non-root, health, kustomize | PASS | |

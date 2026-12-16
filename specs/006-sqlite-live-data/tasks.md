@@ -11,7 +11,7 @@ Feature 006. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [x] T606b `POST /reference/reload` and config 0.3.0 table-name keys (FR-615, FR-616)
 - [x] T607 Console image and k8s sidecar (FR-621 to FR-623)
 - [x] T608 Docs: constitution amendment draft, CLAUDE.md, architecture.md, quickstart, samples README
-- [x] T611 `POST /thresholds/reload`, safe startup, reseed on version change, path check (FR-617 to FR-620; review findings 2, 3, 8, 11)
+- [~] T611 `POST /thresholds/reload`, safe startup, reseed on version change, path check (FR-617 to FR-620; review findings 2, 3, 8, 11)
 - [x] T609 Article V amended to constitution v1.1.0, approved by the repo owner (2026-12-16)
 - [x] T610 Deploy to Rancher and run the quickstart demo (2026-12-16, image fwa-agent:local-006b, uncommitted tree)
 
