@@ -7,7 +7,8 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 - The FWA Detection Agent flags claims for human review. Never add code that denies, holds, approves or adjusts a claim.
 - No LLM or RAG in the product. No API keys. Rules, statistics and ML only.
 - Every flag carries rule_id, spec ID, a reason with figures, amount_at_risk and config_version.
-- No hard-coded thresholds, weights or decision bands. Read them from `config/thresholds.json`.
+- No hard-coded thresholds, weights or decision bands. Defaults are in `config/thresholds.json`; at runtime they are read from the database table `config_values`, seeded from that file and validated before use (spec 006; constitution v1.1.0, Article V).
+- Agent code reads reference data from the database only. The CSVs in `data/reference/` are read only by `reference_repo.py` to seed or re-import the tables.
 - Never use `fraud_label` or `scheme` as a rule input or model feature. They exist only for evals.
 - MCP tools are read-only and audit-logged.
 
@@ -34,6 +35,9 @@ Steps 2 to 5, plus the draft PR and the PR review comments, run in one command: 
 
 ## Code review standard
 The **code-reviewer** agent follows the team skill `.claude/skills/github-code-review/SKILL.md` (severities P0 to P3), plus the constitution and spec checks in its definition.
+
+## Database (spec 006)
+All SQLite access goes through `fwa_agent.db.Database`; the schema is `src/fwa_agent/sql/schema.sql`. Repositories: `store.py` (claims, results, queue, decisions), `reference_repo.py`, `config_repo.py`. A `db-console` sidecar (sqlite-web, NodePort 30801) gives a SQL console on the same file.
 
 ## Coding standards
 Python 3.11+, type hints everywhere, standard library first, pytest for tests. One rule per class. One pipeline step per module. Small functions. No `print` in MCP server code (stdout is the protocol). Lint with `ruff`.

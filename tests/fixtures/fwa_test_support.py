@@ -1,6 +1,7 @@
 """Shared test helpers for spec 001 tests (synthetic data only, Constitution Article VI).
 
-Reads fixture CSVs into `ClaimLine` objects, points a config copy at a reference directory, and builds
+Reads fixture CSVs into `ClaimLine` objects, points a config copy at a reference directory, loads mock
+reference data into an in-memory database, and builds
 synthetic `AgentResult` dicts. Every threshold stays in config/thresholds.json (Article V); helpers here
 only move paths and parse files.
 """
@@ -21,32 +22,54 @@ ROOT = HERE.parents[1]
 from fwa_agent import models as m
 from fwa_agent.schemas import CLAIM_LINE_COLUMNS
 
-# Reference table name -> config key path that names its file (module-interfaces.md, reference.py).
-REFERENCE_CONFIG_KEYS: dict[str, tuple[str, ...]] = {
-    "members": ("population", "members"),
-    "providers": ("population", "providers"),
-    "exclusions": ("rules", "R5_EXCLUDED_PROVIDER", "exclusion_list"),
-    "unbundling_pairs": ("rules", "R2_UNBUNDLING", "pair_table"),
-    "procedure_age_sex": ("rules", "R8_AGE_SEX_MISMATCH", "procedure_table"),
-}
-
 FIXTURE_REFERENCE_REL = "tests/fixtures/reference"
+FIXTURE_REFERENCE_DIR = ROOT / FIXTURE_REFERENCE_REL
 
 
 def with_reference_dir(config: dict, rel_dir: str) -> dict:
-    """Deep copy of config whose five reference paths point at `<rel_dir>/<table>.csv` (relative to root)."""
+    """Deep copy of config whose population.reference_dir is `rel_dir` (relative to root).
+
+    Since spec 006 the CSVs are read only by the seed loader, from `<reference_dir>/<table>.csv`. The rule keys
+    (pair_table, exclusion_list, procedure_table) name database tables and stay as in thresholds.json.
+    """
     cfg = copy.deepcopy(config)
-    for table, keys in REFERENCE_CONFIG_KEYS.items():
-        node = cfg
-        for k in keys[:-1]:
-            node = node[k]
-        node[keys[-1]] = f"{rel_dir}/{table}.csv"
+    cfg["population"]["reference_dir"] = rel_dir
     return cfg
 
 
 def fixture_reference_config(config: dict) -> dict:
-    """Config copy whose reference paths point at tests/fixtures/reference (relative to the repo root)."""
+    """Config copy whose population.reference_dir is tests/fixtures/reference (relative to the repo root)."""
     return with_reference_dir(config, FIXTURE_REFERENCE_REL)
+
+
+def reference_db(rows_by_table: dict[str, list[dict[str, Any]]] | None = None, directory: Path | None = None):
+    """A `Database(":memory:")` holding mock reference data, for tests (spec 006: rules read only the DB).
+
+    Pass `rows_by_table` ({table: [row dict, ...]}, missing columns become NULL) for a hand-built set, or
+    `directory` for a folder of `<table>.csv` files loaded through reference_repo.import_csv.
+    With neither, the small synthetic set in tests/fixtures/reference is loaded.
+    """
+    from fwa_agent import reference_repo
+    from fwa_agent.db import Database
+    from fwa_agent.schemas import REFERENCE_TABLES
+
+    db = Database(":memory:")
+    if rows_by_table is None:
+        reference_repo.import_csv(db, directory or FIXTURE_REFERENCE_DIR)
+        return db
+    for table, rows in rows_by_table.items():
+        columns = REFERENCE_TABLES[table]
+        db.insert_rows(table, columns, [tuple(_null_if_blank(r.get(c)) for c in columns) for r in rows])
+    return db
+
+
+def fixture_reference_db():
+    """The mock reference set in tests/fixtures/reference, loaded into a fresh in-memory Database."""
+    return reference_db()
+
+
+def _null_if_blank(value: Any) -> Any:
+    return None if value == "" else value
 
 
 def read_rows(path: Path) -> list[dict[str, str]]:

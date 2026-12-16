@@ -201,9 +201,13 @@ def test_t012_reference_readme_says_synthetic():
 
 
 def test_t012_config_paths_point_to_committed_reference(config):
-    """T012 / FR-R2, FR-R5, FR-R8: the reference paths named in config exist after T012."""
-    for path in (config["rules"]["R2_UNBUNDLING"]["pair_table"],
-                 config["rules"]["R5_EXCLUDED_PROVIDER"]["exclusion_list"],
-                 config["rules"]["R8_AGE_SEX_MISMATCH"]["procedure_table"],
-                 config["population"]["members"], config["population"]["providers"]):
-        assert (ROOT / path).exists(), path
+    """T012 / FR-R2, FR-R5, FR-R8 / spec 006: population.reference_dir holds one CSV per reference table,
+    and the rule keys name tables whose CSV is there."""
+    ref_dir = ROOT / config["population"]["reference_dir"]
+    for table in schemas.REFERENCE_TABLES:
+        assert (ref_dir / f"{table}.csv").exists(), table
+    for table in (config["rules"]["R2_UNBUNDLING"]["pair_table"],
+                  config["rules"]["R5_EXCLUDED_PROVIDER"]["exclusion_list"],
+                  config["rules"]["R8_AGE_SEX_MISMATCH"]["procedure_table"]):
+        assert table in schemas.REFERENCE_TABLES, table
+        assert (ref_dir / f"{table}.csv").exists(), table

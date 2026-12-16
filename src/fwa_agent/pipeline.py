@@ -14,16 +14,18 @@ from pathlib import Path
 from typing import Any
 
 from fwa_agent import config as _config
+from fwa_agent import config_repo, reference_repo
 from fwa_agent.anomaly import score_anomaly
 from fwa_agent.audit import AuditLog
 from fwa_agent.classify import classify
+from fwa_agent.db import Database
 from fwa_agent.explain import reason_for, summary
 from fwa_agent.intake import FileRejected, _parse_csv, parse_upload
 from fwa_agent.models import AgentResult, AnomalyResult, ClaimLine, Rejection, RuleHit
 from fwa_agent.peers import PeerStats
 from fwa_agent.population import population_id
 from fwa_agent.queue import record
-from fwa_agent.reference import Reference, load_reference
+from fwa_agent.reference import Reference
 from fwa_agent.rules import RuleEnv, enabled_rules
 from fwa_agent.schemas import EVAL_ONLY_COLUMNS
 from fwa_agent.scoring import score
@@ -69,19 +71,76 @@ def _today() -> date:
 
 @dataclass
 class AgentContext:
+    """What one agent instance runs with: live config and reference data, the store and the audit log.
+
+    `from_paths` builds a live context: config and reference data come from the database and are
+    reloaded before every run (spec 006 FR-612). A context built directly (tests) has no `file_config`
+    and keeps the values it was given.
+    """
+
     config: dict
     reference: Reference
     store: Store
     audit: AuditLog
+    file_config: dict | None = None   # thresholds.json as read from Git; None means a static context
+    root: Path = ROOT                 # repo root, for population.reference_dir
+    config_path: Path = CONFIG_PATH   # the thresholds file, re-read by reload_thresholds_file()
 
     @classmethod
     def from_paths(cls, config_path: Path = CONFIG_PATH, db_path: Path | str | None = None,
                    audit_path: Path | str | None = None, root: Path = ROOT) -> AgentContext:
-        cfg = load_config(config_path)
-        store = Store(db_path if db_path is not None else root / cfg["runtime"]["database"])
-        store.init_schema()
-        audit = AuditLog(audit_path if audit_path is not None else root / cfg["runtime"]["audit_log"])
-        return cls(cfg, load_reference(cfg, root), store, audit)
+        file_cfg = load_config(config_path)
+        db = Database(db_path if db_path is not None else root / file_cfg["runtime"]["database"])
+        reference_repo.seed_from_csv(db, file_cfg, root)      # first start only: data/reference -> DB
+        config_repo.seed_from_file(db, file_cfg)              # first start, or a new file version
+        audit = AuditLog(audit_path if audit_path is not None else root / file_cfg["runtime"]["audit_log"])
+        context = cls(file_cfg, reference_repo.load(db), Store(db), audit,
+                      file_config=file_cfg, root=Path(root), config_path=Path(config_path))
+        try:
+            context.reload()
+        except FileRejected as exc:
+            # FR-618: start anyway on the file config; uploads are rejected until the values are fixed.
+            audit.append({"event": "CONFIG_INVALID", "detail": exc.detail, "config_version": file_cfg["version"]})
+        return context
+
+    @property
+    def db(self) -> Database:
+        return self.store.db
+
+    # ---- reloads (the pipeline calls reload() before every run; the API calls the others)
+
+    def reload(self) -> None:
+        """Read the live config and reference tables from the database (FR-612, FR-613).
+
+        Both are read first and then swapped in together, so a failure leaves the context as it was.
+        """
+        if self.file_config is None:
+            return
+        try:
+            config = config_repo.load(self.db, self.file_config)
+        except _config.ConfigError as exc:
+            raise FileRejected("CONFIG_INVALID", str(exc)) from exc
+        reference = reference_repo.load(self.db)
+        self.config, self.reference = config, reference
+
+    def import_reference_files(self) -> dict[str, int]:
+        """Replace the reference tables with the CSVs in population.reference_dir. The caller reloads."""
+        return reference_repo.import_csv(self.db, reference_repo.reference_dir(self.config, self.root))
+
+    def reload_thresholds_file(self) -> int:
+        """Re-read the thresholds file and make it the live config, dropping console edits (FR-617).
+
+        The file is parsed and validated before the database is touched, so a bad file changes nothing.
+        Returns the number of config_values rows written.
+        """
+        try:
+            file_cfg = config_repo.read_file(self.config_path)
+        except _config.ConfigError as exc:
+            raise FileRejected("CONFIG_INVALID", str(exc)) from exc
+        rows = config_repo.reseed(self.db, file_cfg)
+        self.file_config = file_cfg
+        self.reload()
+        return rows
 
     def ensure_seeded(self, seed_csv: Path) -> int:
         """Load claim history into an empty store (CL-03). Eval-only columns are dropped. Returns lines added."""
@@ -167,6 +226,7 @@ def run(content: bytes, context: AgentContext, as_of_date: date | None = None) -
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     store, audit = context.store, context.audit
     try:
+        context.reload()                                                           # live config + reference
         rows = parse_upload(content, context.config)                               # step 1
     except FileRejected as exc:
         audit.append({"event": "REJECTED_FILE", "run_id": run_id, "reason": exc.reason,
@@ -208,6 +268,7 @@ def run(content: bytes, context: AgentContext, as_of_date: date | None = None) -
 
 def score_claim(claim_id: str, context: AgentContext, as_of_date: date | None = None) -> AgentResult:
     """Score one stored claim without queueing it (no step 9)."""
+    context.reload()
     claim = context.store.claim_lines(claim_id)
     if not claim:
         raise KeyError(claim_id)

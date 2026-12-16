@@ -323,14 +323,24 @@ def test_ac_322_2_kustomization_has_exactly_one_image() -> None:
 
 def test_ac_322_2_image_name_matches_fwa_agent_container() -> None:
     """AC-322-2: its `name` shall match the image name (before `:`) of the `fwa-agent` container in
-    `deploy/k8s.yaml`."""
-    containers = fwa_agent_containers()
-    assert len(containers) == 1, f"fwa-agent Deployment has {len(containers)} containers; expected one"
-    image_name = containers[0]["image"].split(":")[0]
+    `deploy/k8s.yaml`. Since spec 006 FR-624 the pod also has a `db-console` sidecar, so this applies to the
+    container named `api`."""
+    api = [c for c in fwa_agent_containers() if c.get("name") == "api"]
+    assert len(api) == 1, "fwa-agent Deployment has no container named 'api' (spec 006 FR-624)"
+    image_name = api[0]["image"].split(":")[0]
     images = kustomization().get("images") or []
     assert images and images[0].get("name") == image_name, (
         f"kustomization name {images[0].get('name') if images else None!r} != container image {image_name!r}"
     )
+
+
+def test_ac_624_1_db_console_image_not_in_kustomization() -> None:
+    """AC-624-1 (spec 006 FR-624): the db-console image is local only; kustomization `images` does not list it."""
+    console = [c for c in fwa_agent_containers() if c.get("name") == "db-console"]
+    assert len(console) == 1, "fwa-agent Deployment has no container named 'db-console'"
+    console_image = console[0]["image"].split(":")[0]
+    names = {i.get("name") for i in kustomization().get("images") or []}
+    assert console_image not in names, f"{console_image!r} must not be rewritten by kustomize (FR-624)"
 
 
 def test_ac_322_2_new_name_is_ghcr_for_application_repo() -> None:

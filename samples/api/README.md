@@ -42,3 +42,7 @@ claim_id,line_no,member_id,provider_id,dos,cpt,billed_amount,modifier,units,minu
 - `fraud_label` and `scheme` columns are dropped on upload and never used.
 
 The store is in-pod (`emptyDir`): restarting the pod resets results, queue and audit log, and reseeds the history.
+
+## SQL console and live reference data (spec 006)
+
+Reference data and thresholds live in the agent's SQLite database and are reloaded on every upload. Query or change them in the console sidecar at http://localhost:30801, or in a terminal with `kubectl exec -it deploy/fwa-agent -n fwa-poc -c db-console -- sqlite3 -header -column /app/data/runtime/fwa.db`. `POST /reference/reload` shows what is loaded; `?source=files` re-imports `data/reference/*.csv`. `POST /thresholds/reload` validates the live thresholds and returns 400 `CONFIG_INVALID` naming any bad value; `?source=file` reloads `config/thresholds.json`. Demo script: [specs/006-sqlite-live-data/quickstart.md](../../specs/006-sqlite-live-data/quickstart.md).

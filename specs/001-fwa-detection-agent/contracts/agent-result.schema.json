@@ -44,7 +44,7 @@
       "propertyNames": { "$ref": "#/$defs/rule_id" },
       "additionalProperties": { "$ref": "#/$defs/semver" }
     },
-    "config_version": { "$ref": "#/$defs/semver" },
+    "config_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(\\+db\\.\\d+)?$" },
     "population_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "as_of_date": { "type": "string", "format": "date" },
     "run_id": { "type": "string", "minLength": 1 },
