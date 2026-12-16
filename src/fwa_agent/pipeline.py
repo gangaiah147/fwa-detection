@@ -227,7 +227,7 @@ def run(content: bytes, context: AgentContext, as_of_date: date | None = None) -
     if as_of > _today():
         raise ValueError("as_of_date is after today (UTC)")  # CL-02: else future lines enter the immutable store
     run_id = f"run-{uuid.uuid4().hex[:12]}"
-    store, audit = context.store, context.audit
+    audit = context.audit
     try:
         context.reload()                                                           # live config + reference
         rows = parse_upload(content, context.config)                               # step 1
@@ -236,6 +236,17 @@ def run(content: bytes, context: AgentContext, as_of_date: date | None = None) -
                       "config_version": context.config["version"], "as_of_date": as_of.isoformat()})
         raise
 
+    try:
+        return _store_and_score(rows, context, as_of, run_id)
+    except sqlite3.OperationalError as exc:  # FR-625: the console holds a write lock past the busy timeout
+        audit.append({"event": "REJECTED_FILE", "run_id": run_id, "reason": "DATABASE_BUSY", "detail": str(exc),
+                      "config_version": context.config["version"], "as_of_date": as_of.isoformat()})
+        raise FileRejected("DATABASE_BUSY", str(exc)) from exc
+
+
+def _store_and_score(rows: list[dict[str, str]], context: AgentContext, as_of: date, run_id: str) -> RunOutput:
+    """Steps 2 to 9: validate, store the new lines, score each claim and queue it."""
+    store, audit = context.store, context.audit
     checked = validate(rows, context.reference, as_of, store.get_line)            # step 2
     new_lines = [ln for ln in checked.valid if (ln.claim_id, ln.line_no) not in checked.already_stored]
     store.insert_lines(new_lines, source=run_id)

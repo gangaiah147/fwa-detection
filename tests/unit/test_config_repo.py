@@ -458,3 +458,118 @@ def test_ac_620_1_conflict_writes_no_snapshot(seeded, file_config):
     with pytest.raises(ConfigError):
         _load(seeded, file_config)
     assert seeded.fetch_one("SELECT COUNT(*) FROM config_versions")[0] == 0
+
+
+# ---------------------------------------------------------------------------- AC-620-2 category_map / category_precedence shapes
+
+DELETE = object()  # marks a config_values row to remove
+
+
+def _home_of(file_config: dict, rule_id: str) -> str:
+    """The category_map key whose list holds rule_id in the file config."""
+    return next(cat for cat, rules in file_config["category_map"].items() if rule_id in rules)
+
+
+def _bad_shape(case: str, file_config: dict) -> tuple[dict[str, Any], str]:
+    """Rows to set in config_values ({path: value or DELETE}) and the path the error must name.
+    Built from the file config so no category name is copied into the test."""
+    cmap, prec = file_config["category_map"], file_config["category_precedence"]
+    rule = "R1_DUPLICATE_EXACT"
+    home = _home_of(file_config, rule)
+    first = next(iter(cmap))
+    whole_map = {f"category_map.{c}": DELETE for c in cmap}
+    cases: dict[str, tuple[dict[str, Any], str]] = {
+        "map_value_string": ({f"category_map.{home}": rule}, f"category_map.{home}"),
+        "map_value_int": ({f"category_map.{first}": 5}, f"category_map.{first}"),
+        "map_value_list_with_non_string": ({f"category_map.{home}": [*cmap[home], 5]}, f"category_map.{home}"),
+        "map_value_null": ({f"category_map.{home}": None}, f"category_map.{home}"),
+        "map_not_object_int": ({**whole_map, "category_map": 5}, "category_map"),
+        "map_not_object_list": ({**whole_map, "category_map": list(cmap)}, "category_map"),
+        "precedence_mixed_list": ({"category_precedence": [prec[0], 1]}, "category_precedence"),
+        "precedence_string": ({"category_precedence": prec[0]}, "category_precedence"),
+        "precedence_object": ({"category_precedence": {c: i for i, c in enumerate(prec)}}, "category_precedence"),
+    }
+    return cases[case]
+
+
+BAD_SHAPES = ["map_value_string", "map_value_int", "map_value_list_with_non_string", "map_value_null",
+              "map_not_object_int", "map_not_object_list", "precedence_mixed_list", "precedence_string",
+              "precedence_object"]
+
+
+def _apply_rows(db, rows: dict[str, Any]) -> None:
+    for path, value in rows.items():
+        db.execute("DELETE FROM config_values WHERE path = ?", (path,))
+        if value is not DELETE:
+            db.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", (path, json.dumps(value)))
+
+
+def _apply_nested(cfg: dict, rows: dict[str, Any]) -> None:
+    for path, value in rows.items():
+        if value is DELETE:
+            continue  # children of a category_map that is replaced whole
+        *parents, leaf = path.split(".")
+        node = cfg
+        for part in parents:
+            node = node[part]
+        node[leaf] = value
+
+
+def _named(path: str) -> str:
+    """Regex: the path not followed by more segments, so 'category_map' is not met by 'category_map.X'."""
+    return re.escape(path) + r"(?![.\w])"
+
+
+@pytest.mark.parametrize("case", BAD_SHAPES)
+def test_ac_620_2_load_bad_category_shape_raises_config_error(seeded, file_config, case):
+    """AC-620-2: a category_map value that is not a list of strings, a category_map that is not an object, or a
+    category_precedence that is not a list of strings makes config_repo.load raise ConfigError naming the
+    path (never TypeError or AttributeError)."""
+    from fwa_agent.config import ConfigError
+
+    rows, path = _bad_shape(case, file_config)
+    _apply_rows(seeded, rows)
+    with pytest.raises(ConfigError, match=_named(path)):
+        _load(seeded, file_config)
+
+
+@pytest.mark.parametrize("case", BAD_SHAPES)
+def test_ac_620_2_bad_category_shape_writes_no_snapshot(seeded, file_config, case):
+    """AC-620-2: a bad category_map or category_precedence shape is never given a config version."""
+    from fwa_agent.config import ConfigError
+
+    rows, _ = _bad_shape(case, file_config)
+    _apply_rows(seeded, rows)
+    with pytest.raises(ConfigError):
+        _load(seeded, file_config)
+    assert seeded.fetch_one("SELECT COUNT(*) FROM config_versions")[0] == 0
+
+
+@pytest.mark.parametrize("case", BAD_SHAPES)
+def test_ac_620_2_validate_config_bad_category_shape(file_config, case):
+    """AC-620-2: validate_config on a dict with a bad category_map or category_precedence shape raises
+    ConfigError naming the path, not TypeError or AttributeError."""
+    from fwa_agent.config import ConfigError, validate_config
+
+    cfg = copy.deepcopy(file_config)
+    rows, path = _bad_shape(case, file_config)
+    _apply_nested(cfg, rows)
+    with pytest.raises(ConfigError, match=_named(path)):
+        validate_config(cfg)
+
+
+def test_ac_620_2_valid_category_shapes_load(seeded, file_config):
+    """AC-620-2 negative case: the file's category_map (lists of strings) and category_precedence load
+    unchanged under the file version."""
+    loaded = _load(seeded, file_config)
+    assert loaded["category_map"] == file_config["category_map"]
+    assert loaded["category_precedence"] == file_config["category_precedence"]
+    assert loaded["version"] == file_config["version"]
+
+
+def test_ac_620_2_reordered_precedence_is_valid(seeded, file_config):
+    """AC-620-2 negative case (edge): category_precedence as a list of strings in another order is a valid
+    shape and loads."""
+    reordered = list(reversed(file_config["category_precedence"]))
+    _set(seeded, "category_precedence", reordered)
+    assert _load(seeded, file_config)["category_precedence"] == reordered

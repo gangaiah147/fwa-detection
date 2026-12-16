@@ -12,7 +12,7 @@ Feature 006. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [x] T607 Console image and k8s sidecar (FR-621 to FR-623)
 - [x] T608 Docs: constitution amendment draft, CLAUDE.md, architecture.md, quickstart, samples README
 - [~] T611 `POST /thresholds/reload`, safe startup, reseed on version change, path check (FR-617 to FR-620; review findings 2, 3, 8, 11)
-- [~] T612 Fix /deliver round findings P1 (conflicting config path) and P2 (DATABASE_BUSY on upload) (FR-620, FR-625)
+- [~] T612 Fix /deliver round findings: P1 conflicting config path and non-list category_map or category_precedence, P2 DATABASE_BUSY on upload, including the store writes (FR-620, FR-625; AC-620-1, AC-620-2, AC-625-1, AC-625-2)
 - [x] T609 Article V amended to constitution v1.1.0, approved by the repo owner (2026-12-16)
 - [x] T610 Deploy to Rancher and run the quickstart demo (2026-12-16, image fwa-agent:local-006b, uncommitted tree)
 

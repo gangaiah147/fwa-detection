@@ -704,3 +704,111 @@ def test_ac_625_1_unchanged_values_read_under_lock(busy_context, live_root, conf
 
     with _write_lock(live_root / "data" / "fwa.db"):
         assert config_repo.load(busy_context.db, busy_context.file_config)["version"] == config["version"]
+
+
+# ---------------------------------------------------------------------------- AC-620-2 category shapes on /thresholds/reload
+
+
+@pytest.fixture()
+def safe_client(context):
+    """A client that turns an unhandled server exception into a 500 response, so a crash is asserted on."""
+    from fastapi.testclient import TestClient
+
+    from fwa_agent.api import create_app
+
+    return TestClient(create_app(context), raise_server_exceptions=False)
+
+
+def _category_rows(case: str, config: dict) -> tuple[dict, list[str], str]:
+    """(rows to upsert, paths to delete, path the error must name) for a bad category shape, from the config."""
+    cmap, prec = config["category_map"], config["category_precedence"]
+    home = next(c for c, rules in cmap.items() if "R1_DUPLICATE_EXACT" in rules)
+    first = next(iter(cmap))
+    children = [f"category_map.{c}" for c in cmap]
+    return {
+        "map_value_string": ({f"category_map.{home}": "R1_DUPLICATE_EXACT"}, [], f"category_map.{home}"),
+        "map_value_int": ({f"category_map.{first}": 5}, [], f"category_map.{first}"),
+        "map_not_object": ({"category_map": 5}, children, "category_map"),
+        "precedence_mixed_list": ({"category_precedence": [prec[0], 1]}, [], "category_precedence"),
+    }[case]
+
+
+@pytest.mark.parametrize("case", ["map_value_string", "map_value_int", "map_not_object", "precedence_mixed_list"])
+def test_ac_620_2_thresholds_reload_bad_category_shape_400(safe_client, context, config, case):
+    """AC-620-2: a bad category_map or category_precedence shape in config_values makes /thresholds/reload
+    return 400 CONFIG_INVALID naming the path (no 500), with a THRESHOLDS_RELOADED REJECTED entry, and the
+    running config is unchanged."""
+    upserts, deletes, path = _category_rows(case, config)
+    for p in [*deletes, *upserts]:
+        context.db.execute("DELETE FROM config_values WHERE path = ?", (p,))
+    for p, value in upserts.items():
+        context.db.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", (p, json.dumps(value)))
+    before = copy.deepcopy(context.config)
+    resp = safe_client.post("/thresholds/reload")
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["reason"] == "CONFIG_INVALID"
+    assert re.search(re.escape(path) + r"(?![.\w])", resp.json().get("detail", "")), resp.json()
+    assert [e["status"] for e in _thresholds_events(context)] == ["REJECTED"]
+    assert context.config == before
+
+
+def test_ac_620_2_upload_bad_category_shape_400(safe_client, context, scenario, config):
+    """AC-620-2: with category_precedence ["<first>", 1] in config_values, an upload returns 400 CONFIG_INVALID
+    (not 500) and nothing is stored."""
+    _set_value(context, "category_precedence", [config["category_precedence"][0], 1])
+    lines_before = context.store.count_lines()
+    resp = safe_client.post("/upload", files={"file": (
+        "claims.csv", _upload(scenario, "C-990061", scenario["dos"]), "text/csv")})
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["reason"] == "CONFIG_INVALID"
+    assert context.store.count_lines() == lines_before
+
+
+# ---------------------------------------------------------------------------- AC-625-2 store writes under a held lock
+
+
+@pytest.fixture()
+def busy_safe_client(busy_context):
+    from fastapi.testclient import TestClient
+
+    from fwa_agent.api import create_app
+
+    return TestClient(create_app(busy_context), raise_server_exceptions=False)
+
+
+def test_ac_625_2_upload_new_lines_unchanged_values_503(busy_safe_client, busy_context, live_root, scenario):
+    """AC-625-2: with unchanged live values and another connection holding the write lock past the busy
+    timeout, an upload with new claim lines returns 503 DATABASE_BUSY (not 500), writes a REJECTED_FILE audit
+    entry with reason DATABASE_BUSY, and stores no line."""
+    lines_before = busy_context.store.count_lines()
+    with _write_lock(live_root / "data" / "fwa.db"):
+        resp = busy_safe_client.post("/upload", files={"file": (
+            "claims.csv", _upload(scenario, "C-990071", scenario["dos"]), "text/csv")})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["reason"] == "DATABASE_BUSY"
+    rejected = [e for e in busy_context.audit.read_all() if e.get("event") == "REJECTED_FILE"]
+    assert any(e.get("reason") == "DATABASE_BUSY" for e in rejected), rejected
+    assert busy_context.store.count_lines() == lines_before
+
+
+def test_ac_625_2_pipeline_raises_file_rejected_database_busy(busy_context, live_root, scenario):
+    """AC-625-2: run() turns the locked store write into FileRejected("DATABASE_BUSY"), not OperationalError."""
+    from fwa_agent.pipeline import FileRejected, run
+
+    with _write_lock(live_root / "data" / "fwa.db"), pytest.raises(FileRejected) as info:
+        run(_upload(scenario, "C-990072", scenario["dos"]), busy_context)
+    assert info.value.reason == "DATABASE_BUSY"
+
+
+def test_ac_625_2_upload_after_lock_released_succeeds(busy_safe_client, busy_context, live_root, scenario, config):
+    """AC-625-2 negative case: once the other connection releases the lock, the same upload returns 200
+    under the file version and stores the line."""
+    with _write_lock(live_root / "data" / "fwa.db"):
+        busy_safe_client.post("/upload", files={"file": (
+            "claims.csv", _upload(scenario, "C-990073", scenario["dos"]), "text/csv")})
+    lines_before = busy_context.store.count_lines()
+    resp = busy_safe_client.post("/upload", files={"file": (
+        "claims.csv", _upload(scenario, "C-990073", scenario["dos"]), "text/csv")})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["results"][0]["config_version"] == config["version"]
+    assert busy_context.store.count_lines() == lines_before + 1

@@ -97,6 +97,13 @@ def validate_config(cfg: dict) -> dict:
                                     or not 0 < contamination <= 0.5):
         raise ConfigError("anomaly.contamination: must be \"auto\" or in (0, 0.5]")
 
+    for category, rules in cfg["category_map"].items():  # shape first, so later checks cannot raise TypeError
+        if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+            raise ConfigError(f"category_map.{category}: must be a list of rule IDs")
+    precedence = cfg["category_precedence"]
+    if not isinstance(precedence, list) or not all(isinstance(c, str) for c in precedence):
+        raise ConfigError("category_precedence: must be a list of category names")
+
     weights = cfg["risk_score"]["rule_weights"]
     for rule_id, weight in weights.items():
         if isinstance(weight, bool) or not isinstance(weight, NUM) or weight < 0:
