@@ -48,18 +48,29 @@ def contracts_dir() -> Path:
 
 @pytest.fixture(scope="session")
 def fixture_config(config) -> dict:
-    """Config copy whose reference-table paths point at tests/fixtures/reference (thresholds unchanged)."""
+    """Config copy whose population.reference_dir is tests/fixtures/reference (thresholds unchanged)."""
     from fwa_test_support import fixture_reference_config
 
     return fixture_reference_config(config)
 
 
-@pytest.fixture(scope="session")
-def fixture_reference(fixture_config):
-    """tests/fixtures/reference loaded through fwa_agent.reference (T028). Fails with ImportError until built."""
-    from fwa_agent.reference import load_reference
+@pytest.fixture()
+def fixture_reference_db():
+    """A fresh Database(":memory:") holding the mock reference set in tests/fixtures/reference (spec 006)."""
+    from fwa_test_support import fixture_reference_db as build
 
-    return load_reference(fixture_config, root=ROOT)
+    return build()
+
+
+@pytest.fixture(scope="session")
+def fixture_reference():
+    """The mock reference set, loaded into an in-memory DB and read back with reference_repo.load (spec 006:
+    the agent reads reference data only from the database)."""
+    from fwa_test_support import fixture_reference_db as build
+
+    from fwa_agent import reference_repo
+
+    return reference_repo.load(build())
 
 
 @pytest.fixture(scope="session")

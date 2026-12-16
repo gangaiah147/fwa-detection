@@ -337,11 +337,13 @@ def r3_hit(config) -> RuleHit:
                    threshold_key="rules.R3_EM_UPCODING.z_threshold", threshold_value=thr, amount_at_risk=287.5)
 
 
-def r5_hit() -> RuleHit:
+def r5_hit(config) -> RuleHit:
+    # Since spec 006 exclusion_list names the database table, not a CSV path.
+    table = config["rules"]["R5_EXCLUDED_PROVIDER"]["exclusion_list"]
     return RuleHit(rule_id="R5_EXCLUDED_PROVIDER", requirement_id="FR-R5", rule_version="1.0.0",
                    claim_id="C-010423", line_nos=(2,), figures={"exclusion_date": "2025-03-01", "dos": "2025-03-31"},
                    threshold_key="rules.R5_EXCLUDED_PROVIDER.exclusion_list",
-                   threshold_value="data/reference/exclusions.csv", amount_at_risk=125.0)
+                   threshold_value=table, amount_at_risk=125.0)
 
 
 def number_forms(x: float) -> set[str]:
@@ -377,7 +379,7 @@ def test_ac_003_2_reason_names_rule_figures_threshold(config):
 
 def test_ac_003_2_reason_for_date_rule(config):
     """AC-003-2: a date-based reason (R5) names the rule and both dates."""
-    text = reason_for(r5_hit())
+    text = reason_for(r5_hit(config))
     assert "R5_EXCLUDED_PROVIDER" in text and "2025-03-01" in text and "2025-03-31" in text
 
 
@@ -394,7 +396,7 @@ def filled(hit):
 
 def test_ac_008_1_summary_order(config):
     """AC-008-1 / AC-003-1: summary is each hit's reason in order, then the anomaly statement, then the amount."""
-    hits = [filled(r3_hit(config)), filled(r5_hit())]
+    hits = [filled(r3_hit(config)), filled(r5_hit(config))]
     bd = ScoreBreakdown(rule_points=95, anomaly_points=42.0, floor_applied=False, anomaly_suppressed=False)
     text = summary(hits, AnomalyResult(0.992, True), bd, 412.5, Decision.HIGH_RISK_INVESTIGATE)
     i1, i2 = text.index(hits[0].reason), text.index(hits[1].reason)

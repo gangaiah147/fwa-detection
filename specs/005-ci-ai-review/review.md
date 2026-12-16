@@ -19,3 +19,7 @@ Result: changes requested. Build Agent on the same tree: PASS 7 of 7 (1092 tests
 | 9 | P3 | Quickstart override steps and tasks.md status out of date | quickstart.md, tasks.md | Fixed |
 
 After fixes: 1195 tests pass, ruff clean. Round 2 hardening was cut short at the user's request (POC); no second agent review run.
+
+## T509: first real run (PR #4, 2026-12-16)
+
+The `AI review` job reached Groq and got HTTP 413: the request (about 20,700 tokens) was over the free tier's 8,000 tokens per minute. Exit 5, nothing posted, Review gate failed (fails closed, as designed). Fix: `max_diff_chars` 60000 to 8000 and `max_tokens` 8000 to 3000 in `.claude/deliver.json`. See quickstart "Sizing for the Groq free tier". Rerun pending.

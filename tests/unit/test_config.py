@@ -275,3 +275,51 @@ def test_ac_nfr_003_2_r1_field_not_a_claim_line_column(config, tmp_path, rule_id
     cfg = copy.deepcopy(config)
     cfg["rules"][rule_id][key] = [*cfg["rules"][rule_id][key], "dos_typo"]
     assert_refused(tmp_path, cfg, f"rules.{rule_id}.{key}")
+
+
+# ---------------------------------------------------------------------------- spec 006: reference_dir and table names
+
+
+def test_spec_006_required_has_reference_dir_not_csv_paths():
+    """Spec 006 FR-605: population.reference_dir is required; population.members/providers are gone."""
+    required = config_module().REQUIRED
+    assert "population.reference_dir" in required
+    assert "population.members" not in required
+    assert "population.providers" not in required
+
+
+def test_spec_006_missing_reference_dir_refused(config, tmp_path):
+    """Spec 006 / AC-NFR-003-2: a config without population.reference_dir is refused and the key is named."""
+    cfg = copy.deepcopy(config)
+    del cfg["population"]["reference_dir"]
+    assert_refused(tmp_path, cfg, "population.reference_dir")
+
+
+def test_spec_006_reference_table_keys_name_tables(config):
+    """Spec 006: the three rule reference keys in thresholds.json each name a reference table."""
+    from fwa_agent.config import REFERENCE_TABLE_KEYS, get
+    from fwa_agent.schemas import REFERENCE_TABLES
+
+    assert set(REFERENCE_TABLE_KEYS) == {"rules.R2_UNBUNDLING.pair_table", "rules.R5_EXCLUDED_PROVIDER.exclusion_list",
+                                         "rules.R8_AGE_SEX_MISMATCH.procedure_table"}
+    for path in REFERENCE_TABLE_KEYS:
+        assert get(config, path) in REFERENCE_TABLES, path
+
+
+@pytest.mark.parametrize("path", ["rules.R2_UNBUNDLING.pair_table", "rules.R5_EXCLUDED_PROVIDER.exclusion_list",
+                                  "rules.R8_AGE_SEX_MISMATCH.procedure_table"])
+@pytest.mark.parametrize("value", ["old_csv_path", "not_a_table", "claim_lines"],
+                         ids=["csv_path", "unknown", "non_reference_table"])
+def test_spec_006_non_table_name_refused(config, tmp_path, path, value):
+    """Spec 006: a rule reference key that is not a reference table name (an old CSV path, an unknown name,
+    or a non-reference table) is refused and the key path is named."""
+    from fwa_agent.config import get
+
+    cfg = copy.deepcopy(config)
+    *parents, leaf = path.split(".")
+    node = cfg
+    for k in parents:
+        node = node[k]
+    node[leaf] = f"{get(config, 'population.reference_dir')}/{get(config, path)}.csv" if value == "old_csv_path" \
+        else value
+    assert_refused(tmp_path, cfg, path)

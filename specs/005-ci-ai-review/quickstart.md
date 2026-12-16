@@ -44,3 +44,9 @@ python3 tools/ci_review.py --repo gangaiah147/fwa-detection --pr <N> --dry-run
 ## 5. Change model or limits
 
 Edit the `ci_review` object in `.claude/deliver.json` (model, endpoint, `max_diff_chars`, `exclude_paths`, label). Any OpenAI-compatible chat endpoint works.
+
+## Sizing for the Groq free tier
+
+The free (on-demand) tier limits each request to 8,000 tokens per minute, counting the prompt **plus** `max_tokens`. The first real run (PR #4, 2026-12-16) asked for about 20,700 tokens (prompt about 12,700 plus `max_tokens` 8,000) and got HTTP 413, so nothing was posted.
+
+The settings are now `max_diff_chars` 8000 (about 2,300 tokens of diff) and `max_tokens` 3000. With the fixed prompt (skill plus hard rules, about 1,700 tokens), a request stays under 8,000. A diff larger than 8,000 characters is cut, and the review adds the truncation finding (`truncation_severity`, P1 by default, which blocks). For bigger reviews, move to Groq's Dev tier and raise both values.
