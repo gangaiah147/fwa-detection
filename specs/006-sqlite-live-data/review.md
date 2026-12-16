@@ -38,3 +38,15 @@ After fixes (round 1): 1360 tests pass, ruff clean. Added `POST /thresholds/relo
 | 2026-12-16 | Code Review Agent | [P3] reference_repo builds its own SELECT instead of using a Database helper (`src/fwa_agent/reference_repo.py:81`) | P3 | |
 | 2026-12-16 | Code Review Agent | [P3] The console may open the DB before the API creates it, and the WAL switch is not checked (`deploy/db-console/Dockerfile:17`) | P3 | |
 | 2026-12-16 | Build Agent | Overall PASS: lint, 1360 tests (97% coverage), image, eval labels absent, non-root, health, kustomize | PASS | |
+
+## Agent findings (/deliver T612, 3c41ddd, base 005-ci-ai-review)
+
+Confirmed fixed in 3c41ddd: the earlier T612 round's P1 (non-list `category_map` or mixed `category_precedence` raised TypeError, `src/fwa_agent/config.py:107`) and P2 (upload under a console write lock gave 500 with no audit, `src/fwa_agent/pipeline.py:241`).
+
+| Date | Source | Finding | Severity | Resolution |
+|---|---|---|---|---|
+| 2026-12-16 | Code Review Agent | [P2] validate_config can still raise TypeError: match_fields is iterated before the missing-weight check (`src/fwa_agent/config.py:119`) | P2 | |
+| 2026-12-16 | Code Review Agent | [P2] Out-of-range anomaly values pass validation and crash every upload after the lines are stored (`src/fwa_agent/config.py:33`) | P2 | |
+| 2026-12-16 | Code Review Agent | [P3] Every sqlite3.OperationalError during an upload is reported as DATABASE_BUSY 503 (`src/fwa_agent/pipeline.py:241`) | P3 | |
+| 2026-12-16 | Code Review Agent | [P3] DATABASE_BUSY in the middle of a run leaves results that have no audit entry (`src/fwa_agent/pipeline.py:278`) | P3 | |
+| 2026-12-16 | Build Agent | Overall PASS: lint, 1409 tests (97% coverage), image, eval labels absent, non-root, health, kustomize | PASS | |
