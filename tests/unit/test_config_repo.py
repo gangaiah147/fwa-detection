@@ -432,3 +432,29 @@ def test_ac_619_1_seeded_db_without_meta_is_reseeded_once(db, file_config):
     _set(db, "bands.high", tuned)
     assert config_repo.seed_from_file(db, file_config) == 0
     assert _load(db, file_config)["bands"]["high"] == tuned
+
+
+# ---------------------------------------------------------------------------- AC-620-1 conflicting paths
+
+CONFLICTS = [("bands.high.x", "bands.high"), ("rules.R4_IMPOSSIBLE_DAY", "rules.R4_IMPOSSIBLE_DAY")]
+
+
+@pytest.mark.parametrize(("path", "named"), CONFLICTS, ids=["child_under_leaf", "leaf_over_children"])
+def test_ac_620_1_conflicting_path_raises_config_error(seeded, file_config, path, named):
+    """AC-620-1: a path that conflicts with another (a leaf and a path nested under it) makes load raise
+    ConfigError naming the path, not TypeError or any other crash."""
+    from fwa_agent.config import ConfigError
+
+    seeded.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", (path, json.dumps("synthetic")))
+    with pytest.raises(ConfigError, match=re.escape(named)):
+        _load(seeded, file_config)
+
+
+def test_ac_620_1_conflict_writes_no_snapshot(seeded, file_config):
+    """AC-620-1: a conflicting set of values is never given a config version."""
+    from fwa_agent.config import ConfigError
+
+    seeded.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", ("bands.high.x", json.dumps(1)))
+    with pytest.raises(ConfigError):
+        _load(seeded, file_config)
+    assert seeded.fetch_one("SELECT COUNT(*) FROM config_versions")[0] == 0

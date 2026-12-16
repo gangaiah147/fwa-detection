@@ -13,6 +13,8 @@ import copy
 import json
 import re
 import shutil
+import sqlite3
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -549,3 +551,156 @@ def test_ac_618_1_fixing_value_accepts_uploads(live_root, context, scenario, con
     resp = client.post("/upload", files={"file": ("claims.csv", _upload(scenario, "C-990032", scenario["dos"]),
                                                   "text/csv")})
     assert resp.status_code == 200, resp.text
+
+
+# ---------------------------------------------------------------------------- AC-620-1 conflicting config paths
+
+
+@pytest.mark.parametrize(("path", "named"), [("bands.high.x", "bands.high"),
+                                             ("rules.R4_IMPOSSIBLE_DAY", "rules.R4_IMPOSSIBLE_DAY")],
+                         ids=["child_under_leaf", "leaf_over_children"])
+def test_ac_620_1_thresholds_reload_400_and_audit(client, context, path, named):
+    """AC-620-1: a conflicting config_values path makes /thresholds/reload return 400 CONFIG_INVALID naming
+    the path, with a THRESHOLDS_RELOADED REJECTED audit entry."""
+    context.db.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", (path, json.dumps("synthetic")))
+    resp = client.post("/thresholds/reload")
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["reason"] == "CONFIG_INVALID"
+    assert named in resp.json().get("detail", "")
+    events = _thresholds_events(context)
+    assert [e["status"] for e in events] == ["REJECTED"], events
+
+
+def test_ac_620_1_start_with_conflict_then_upload_400(live_root, context, scenario):
+    """AC-620-1: from_paths on a DB with a conflicting path starts (audit CONFIG_INVALID), /health is 200,
+    and an upload returns 400 CONFIG_INVALID."""
+    from fastapi.testclient import TestClient
+
+    from fwa_agent.api import create_app
+    from fwa_agent.pipeline import AgentContext
+
+    context.db.execute("INSERT INTO config_values (path, value_json) VALUES (?, ?)", ("bands.high.x", json.dumps(1)))
+    restarted = AgentContext.from_paths(config_path=_cfg_file(live_root), db_path=live_root / "data" / "fwa.db",
+                                        audit_path=live_root / "logs" / "audit_conflict.jsonl", root=live_root)
+    client = TestClient(create_app(restarted))
+    assert client.get("/health").status_code == 200
+    assert any(e.get("event") == "CONFIG_INVALID" for e in restarted.audit.read_all())
+    resp = client.post("/upload", files={"file": ("claims.csv", _upload(scenario, "C-990041", scenario["dos"]),
+                                                  "text/csv")})
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["reason"] == "CONFIG_INVALID"
+
+
+# ---------------------------------------------------------------------------- AC-625-1 locked database
+
+BUSY_MS = 200  # test-only busy timeout so a locked DB fails fast; not a product threshold
+
+
+@pytest.fixture()
+def busy_context(live_root, monkeypatch):
+    """A live context whose Database uses a short busy timeout (patched before from_paths opens it)."""
+    import fwa_agent.db
+    from fwa_agent.pipeline import AgentContext
+
+    monkeypatch.setattr(fwa_agent.db, "BUSY_TIMEOUT_MS", BUSY_MS)
+    return AgentContext.from_paths(config_path=_cfg_file(live_root), db_path=live_root / "data" / "fwa.db",
+                                   audit_path=live_root / "logs" / "audit.jsonl", root=live_root)
+
+
+@pytest.fixture()
+def busy_client(busy_context):
+    from fastapi.testclient import TestClient
+
+    from fwa_agent.api import create_app
+
+    return TestClient(create_app(busy_context))
+
+
+@contextmanager
+def _write_lock(db_path: Path):
+    """A second raw connection (like the console) holding the write lock until the block ends."""
+    conn = sqlite3.connect(str(db_path), timeout=0, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+    finally:
+        conn.execute("ROLLBACK")
+        conn.close()
+
+
+def test_ac_625_1_upload_after_live_edit_503(busy_client, busy_context, live_root, scenario, config):
+    """AC-625-1: with another connection holding the write lock, an upload after a live edit whose snapshot
+    does not exist yet returns 503 DATABASE_BUSY and writes a REJECTED_FILE audit entry with that reason."""
+    _set_value(busy_context, "bands.high", config["bands"]["high"] + 5)
+    lines_before = busy_context.store.count_lines()
+    with _write_lock(live_root / "data" / "fwa.db"):
+        resp = busy_client.post("/upload", files={"file": (
+            "claims.csv", _upload(scenario, "C-990051", scenario["dos"]), "text/csv")})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["reason"] == "DATABASE_BUSY"
+    rejected = [e for e in busy_context.audit.read_all() if e.get("event") == "REJECTED_FILE"]
+    assert any(e.get("reason") == "DATABASE_BUSY" for e in rejected), rejected
+    assert busy_context.store.count_lines() == lines_before
+
+
+def test_ac_625_1_thresholds_reload_503(busy_client, busy_context, live_root, config):
+    """AC-625-1: /thresholds/reload needing a new snapshot under a held write lock returns 503 DATABASE_BUSY
+    and a THRESHOLDS_RELOADED REJECTED entry."""
+    _set_value(busy_context, "bands.high", config["bands"]["high"] + 5)
+    with _write_lock(live_root / "data" / "fwa.db"):
+        resp = busy_client.post("/thresholds/reload")
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["reason"] == "DATABASE_BUSY"
+    events = _thresholds_events(busy_context)
+    assert [e["status"] for e in events] == ["REJECTED"], events
+
+
+def test_ac_625_1_reference_reload_files_503(busy_client, busy_context, live_root):
+    """AC-625-1: /reference/reload?source=files (a write) under a held write lock returns 503 DATABASE_BUSY,
+    a REFERENCE_RELOADED REJECTED entry with that reason, and the tables are unchanged."""
+    from fwa_agent import reference_repo
+
+    before = reference_repo.counts(busy_context.db)
+    with _write_lock(live_root / "data" / "fwa.db"):
+        resp = busy_client.post("/reference/reload", params={"source": "files"})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["reason"] == "DATABASE_BUSY"
+    events = [e for e in busy_context.audit.read_all() if e.get("event") == "REFERENCE_RELOADED"]
+    assert [(e["status"], e.get("reason")) for e in events] == [("REJECTED", "DATABASE_BUSY")], events
+    assert reference_repo.counts(busy_context.db) == before
+
+
+def test_ac_625_1_reference_reload_db_after_edit_503(busy_client, busy_context, live_root, config):
+    """AC-625-1: /reference/reload?source=db reloads config too; with a live edit needing a new snapshot under
+    a held write lock it returns 503 DATABASE_BUSY."""
+    _set_value(busy_context, "bands.high", config["bands"]["high"] + 5)
+    with _write_lock(live_root / "data" / "fwa.db"):
+        resp = busy_client.post("/reference/reload")
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["reason"] == "DATABASE_BUSY"
+
+
+def test_ac_625_1_existing_snapshot_read_without_write_lock(busy_client, busy_context, live_root, config):
+    """AC-625-1: when the live edit's snapshot already exists, loading the config while another connection
+    holds the write lock succeeds (the lookup takes no write lock; WAL readers are not blocked)."""
+    from fwa_agent import config_repo
+
+    _set_value(busy_context, "bands.high", config["bands"]["high"] + 5)
+    first = busy_client.post("/thresholds/reload")
+    assert first.status_code == 200, first.text
+    version = first.json()["config_version"]
+    with _write_lock(live_root / "data" / "fwa.db"):
+        loaded = config_repo.load(busy_context.db, busy_context.file_config)
+        assert loaded["version"] == version
+        resp = busy_client.post("/thresholds/reload")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["config_version"] == version
+
+
+def test_ac_625_1_unchanged_values_read_under_lock(busy_context, live_root, config):
+    """AC-625-1 negative case: with live values equal to the file, loading under a held write lock gives the
+    file version and needs no write."""
+    from fwa_agent import config_repo
+
+    with _write_lock(live_root / "data" / "fwa.db"):
+        assert config_repo.load(busy_context.db, busy_context.file_config)["version"] == config["version"]

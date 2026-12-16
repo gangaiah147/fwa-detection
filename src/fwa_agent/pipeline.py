@@ -6,6 +6,7 @@ The agent flags claims for human review only. Nothing here denies, holds, approv
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
@@ -100,7 +101,7 @@ class AgentContext:
             context.reload()
         except FileRejected as exc:
             # FR-618: start anyway on the file config; uploads are rejected until the values are fixed.
-            audit.append({"event": "CONFIG_INVALID", "detail": exc.detail, "config_version": file_cfg["version"]})
+            audit.append({"event": exc.reason, "detail": exc.detail, "config_version": file_cfg["version"]})
         return context
 
     @property
@@ -118,9 +119,11 @@ class AgentContext:
             return
         try:
             config = config_repo.load(self.db, self.file_config)
+            reference = reference_repo.load(self.db)
         except _config.ConfigError as exc:
             raise FileRejected("CONFIG_INVALID", str(exc)) from exc
-        reference = reference_repo.load(self.db)
+        except sqlite3.OperationalError as exc:  # e.g. the console holds a write lock (FR-625)
+            raise FileRejected("DATABASE_BUSY", str(exc)) from exc
         self.config, self.reference = config, reference
 
     def import_reference_files(self) -> dict[str, int]:

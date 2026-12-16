@@ -51,13 +51,21 @@ def flatten(config: dict) -> dict[str, Any]:
 
 
 def unflatten(flat: dict[str, Any]) -> dict[str, Any]:
+    """Nested dict from dotted paths. Raises ConfigError when one path is a leaf and another nests
+    under it, for example `bands.high` and `bands.high.x` (FR-620)."""
     nested: dict[str, Any] = {}
-    for path, value in flat.items():
+    for path in sorted(flat):
         *parents, leaf = path.split(".")
         node = nested
-        for key in parents:
-            node = node.setdefault(key, {})
-        node[leaf] = value
+        for depth, key in enumerate(parents, start=1):
+            child = node.setdefault(key, {})
+            if not isinstance(child, dict):
+                leaf_path = ".".join(parents[:depth])
+                raise ConfigError(f"{path}: conflicts with {leaf_path}, which holds a value, not nested keys")
+            node = child
+        if isinstance(node.get(leaf), dict):
+            raise ConfigError(f"{path}: conflicts with the keys nested under it")
+        node[leaf] = flat[path]
     return nested
 
 
@@ -130,7 +138,10 @@ def _version(db: Database, file_config: dict, values: dict[str, Any], config: di
     if values == flatten(file_config):
         return base
     sha = _sha({"base_version": base, "values": values})
-    with db.transaction() as conn:  # look up or add the snapshot atomically
+    row = db.fetch_one("SELECT id FROM config_versions WHERE content_sha = ?", (sha,))
+    if row is not None:  # known values: a plain read, no write lock (FR-625)
+        return f"{base}+db.{row[0]}"
+    with db.transaction() as conn:  # new values: look up again and add the snapshot atomically
         row = conn.execute("SELECT id FROM config_versions WHERE content_sha = ?", (sha,)).fetchone()
         if row is None:
             next_id = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM config_versions").fetchone()[0]

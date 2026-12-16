@@ -33,6 +33,10 @@ class DecisionIn(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
+# HTTP status for a FileRejected reason; anything not listed is a client error (400).
+REASON_STATUS: dict[str, int] = {"FILE_TOO_LARGE": 413, "DATABASE_BUSY": 503}
+
+
 def _error(status: int, reason: str, detail: str = "") -> JSONResponse:
     body = {"reason": reason}
     if detail:
@@ -89,7 +93,7 @@ def create_app(context: AgentContext | None = None) -> FastAPI:
             with run_lock:  # one pipeline run at a time: the population must not change mid-run
                 out = run(content, c, as_of_date)
         except FileRejected as exc:
-            return _error(413 if exc.reason == "FILE_TOO_LARGE" else 400, exc.reason, exc.detail)
+            return _error(REASON_STATUS.get(exc.reason, 400), exc.reason, exc.detail)
         return out.to_dict()
 
     @app.get("/results/{claim_id}")
@@ -124,8 +128,8 @@ def create_app(context: AgentContext | None = None) -> FastAPI:
         try:
             with run_lock:  # never swap reference data or thresholds in the middle of a run
                 result = action(c)
-        except FileRejected as exc:                                   # CONFIG_INVALID with the key or JSON position
-            failure = (400, exc.reason, exc.detail)
+        except FileRejected as exc:  # CONFIG_INVALID with the key or JSON position, or DATABASE_BUSY
+            failure = (REASON_STATUS.get(exc.reason, 400), exc.reason, exc.detail)
         except sqlite3.OperationalError as exc:                       # e.g. the console holds a write lock
             failure = (503, "DATABASE_BUSY", str(exc))
         except (OSError, ValueError, sqlite3.IntegrityError) as exc:  # missing CSV, bad header, CHECK failure
