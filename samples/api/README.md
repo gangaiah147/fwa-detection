@@ -9,6 +9,16 @@ These files test the deployed FWA Detection Agent API. All IDs are synthetic and
 | abuse_claims.csv | C-900011 | 93000 and component 93010 billed on the same day, no modifier (R2) | 40, MEDIUM_RISK_REVIEW, ABUSE |
 | waste_claims.csv | C-900021 | Exact repeat of history claim C-000001 line 1 (R1 exact duplicate) | 40, MEDIUM_RISK_REVIEW, WASTE |
 | waste_claims.csv | C-900022 | 77067 (allowed sex F) billed for male member M-000001 (R8) | 40, MEDIUM_RISK_REVIEW, WASTE |
+| peer_claims.csv | C-910001 | 99215 by P-1001, whose high-level E/M share is far above family medicine peers (R3) | 40, MEDIUM_RISK_REVIEW, ABUSE |
+| peer_claims.csv | C-910002 | Modifier 25 by P-1025, a heavy modifier 25 user against peers (R7) | 70, HIGH_RISK_INVESTIGATE, ABUSE |
+| peer_claims.csv | C-910003 | 12 units of 97112 vs about 2.4 peer mean for physical therapy (P1) | 40, MEDIUM_RISK_REVIEW, WASTE |
+| peer_claims.csv | C-910005 | Ordinary 99213 visit, nothing planted | 0, LOW_RISK_CLEAN |
+| more_fraud_claims.csv | C-920001 | 800 + 700 timed minutes by P-1005 on one day (R4) | 45, MEDIUM_RISK_REVIEW, FRAUD |
+| more_fraud_claims.csv | C-920002 | History claim C-000001 line 1 with a changed amount (R1 altered) | 45, MEDIUM_RISK_REVIEW, FRAUD |
+| invalid_claims.csv | C-930001 to C-930004, C-900011 | Unknown member, unknown provider, future DOS, invalid date, changed resubmission | Rejected lines with reasons |
+| invalid_claims.csv | C-930005 | Valid line in the same file | 0, LOW_RISK_CLEAN |
+
+Full demo script with an explanation for each case: [specs/001-fwa-detection-agent/quickstart.md](../../specs/001-fwa-detection-agent/quickstart.md).
 
 A single rule worth less than 40 points is raised to the review band (40) because a rule fired. R6 can score above 70 when the provider is also an anomaly-model outlier.
 
