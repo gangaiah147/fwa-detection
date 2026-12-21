@@ -37,8 +37,9 @@ Use the **build-agent**. Save its fenced `json` block to `.deliver/<task id>/bui
 
 ## 6. Record and push (FR-405, FR-407)
 1. Append every finding to `specs/<feature>/review.md` in the "Agent findings" table (date, `Code Review Agent`, `[Px] title` with `file:line`, severity, resolution left blank for a person). Add a row for the Build Agent's overall result. Commit: `<task id>: record agent review`.
-2. `git push -u REMOTE <branch>`.
-3. If an open PR already exists for this branch (`gh pr view <branch> --repo <canonical_repo> --json number,isDraft,state`, with `state` = `OPEN`), reuse it. Otherwise open one as a **draft**: `gh pr create --repo <canonical_repo> --base <base> --head <branch> --draft --title "<task id>: <summary>" --body-file <temp file outside the repo>`. Body: the task and requirement IDs, what changed, the test summary, and "A person must review and merge this PR."
+2. Record that this HEAD was reviewed (spec 007, FR-726), so the push guard and the git pre-push hook allow the push, even of a blocked draft: `python tools/mark_reviewed.py --findings .deliver/<task id>/findings.json --allow-blocked`. Run it as its own command: the push guard checks a whole command before it runs, so a chained push would be blocked.
+3. `git push -u REMOTE <branch>`, as a separate command.
+4. If an open PR already exists for this branch (`gh pr view <branch> --repo <canonical_repo> --json number,isDraft,state`, with `state` = `OPEN`), reuse it. Otherwise open one as a **draft**: `gh pr create --repo <canonical_repo> --base <base> --head <branch> --draft --title "<task id>: <summary>" --body-file <temp file outside the repo>`. Body: the task and requirement IDs, what changed, the test summary, and "A person must review and merge this PR."
 
 ## 7. Post the PR review and set the verdict (FR-421 to FR-426)
 Run:

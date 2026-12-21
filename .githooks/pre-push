@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Spec 007 (FR-715): review unpushed commits before they leave the laptop. Logic is in tools/pre_push.py.
+# Uses the first working Python; candidates must run `-c ''`, which skips the Windows Store "python" stub.
+root="$(git rev-parse --show-toplevel)"
+for py in "$root/.venv/Scripts/python.exe" "$root/.venv/bin/python" python3 python; do
+  if "$py" -c '' >/dev/null 2>&1; then
+    exec "$py" "$root/tools/pre_push.py" "$@"
+  fi
+done
+echo "pre-push: no working Python found (tried .venv, python3, python). Push stopped." >&2
+echo "Install Python 3.11+, or skip the review once with: git push --no-verify" >&2
+exit 1

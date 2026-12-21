@@ -1,0 +1,531 @@
+"""Tests for tools/guard_push.py, the Claude Code PreToolUse push guard (spec 007, FR-722 to FR-725).
+
+Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
+wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
+
+Written before the implementation (Constitution Article VII). Tests for revised behavior fail until the guard is
+updated; that is expected.
+
+No git history: HEAD and the current branch come from a fake git runner returning synthetic values; markers are
+written to tmp_path. Branch names and shas are synthetic.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import guard_push
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GUARD_SH = ROOT / "tools" / "guard_push.sh"
+
+HEAD_SHA = "a" * 40
+OTHER_SHA = "b" * 40
+FEATURE_BRANCH = "feat-synthetic"
+MAIN = "main"
+
+SHELL_TOOLS = ["Bash", "PowerShell"]
+
+
+class FakeGit:
+    def __init__(self, head: str = HEAD_SHA, branch: str = FEATURE_BRANCH) -> None:
+        self.head = head
+        self.branch = branch
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], *rest: Any, **kwargs: Any) -> str:
+        self.calls.append(list(args))
+        if list(args) == ["rev-parse", "HEAD"]:
+            return self.head + "\n"
+        if list(args) == ["rev-parse", "--abbrev-ref", "HEAD"]:
+            return self.branch + "\n"
+        return ""
+
+
+def hook_json(command: str | None, tool: str = "Bash", cwd: Path | None = None) -> str:
+    payload: dict[str, Any] = {"tool_name": tool, "tool_input": {} if command is None else {"command": command}}
+    if cwd is not None:
+        payload["cwd"] = str(cwd)
+    return json.dumps(payload)
+
+
+def write_marker(root: Path, sha: str = HEAD_SHA, allow_push: bool = True) -> None:
+    folder = root / ".deliver" / "reviewed"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{sha}.json").write_text(json.dumps(
+        {"sha": sha, "verdict": "CLEAN" if allow_push else "BLOCKED", "allow_push": allow_push,
+         "reviewed_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
+
+
+def guard(tmp_path: Path, command: str | None, tool: str = "Bash", git: FakeGit | None = None) -> int:
+    return guard_push.main(hook_json(command, tool, cwd=tmp_path), root=tmp_path, git_runner=git or FakeGit())
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Allowed (AC-722-1, FR-724, FR-725)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+HARMLESS = ["ls", "git status", "git push --dry-run", "git push --dry-run origin feat", "git push --help",
+            "git push -h", "git push -n origin feat", "git log main",
+            "git checkout main", "git pull origin main", "gh pr view 4", "gh pr create --draft", "echo done",
+            'git commit -m "fix; git push origin main"', 'git commit -m "see gh pr merge docs"',
+            "git commit -m 'git push origin main && gh pr merge 4'", "echo 'gh pr merge 4'",
+            "gh api repos/o/r/pulls/4"]
+
+HEREDOC_COMMIT = "git commit -F - <<'EOF'\nsubject\n\ngit push origin main\ngh pr merge 4\nEOF"
+HEREDOC_COMMIT_UNQUOTED = "git commit -F - <<EOF\nsubject\n\ngit push origin main\ngh pr merge 4\nEOF"
+MULTILINE_MESSAGE = 'git commit -m "subject\n\ngit push origin main\ngh pr merge 4\n"'
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", HARMLESS)
+def test_ac_722_1_harmless_commands_allowed(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-722-1: ls, git status, git push --dry-run/--help/-h/-n, and quoted text that mentions git push or
+    gh pr merge are allowed with no marker, through Bash and PowerShell."""
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", [HEREDOC_COMMIT, HEREDOC_COMMIT_UNQUOTED, MULTILINE_MESSAGE])
+def test_ac_722_1_commit_message_body_is_data(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-722-1: a heredoc commit message, or a multi-line quoted message, whose lines are `git push origin main`
+    and `gh pr merge 4` is allowed with no marker (quoted text and heredoc bodies are data)."""
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_ac_722_1_heredoc_then_real_push_still_checked(tmp_path: Path) -> None:
+    """FR-722 edge: a command after the heredoc terminator is a real command and is still checked."""
+    assert guard(tmp_path, HEREDOC_COMMIT + "\ngit push origin main") == 2
+
+
+@pytest.mark.parametrize("tool", ["Read", "Edit", "Write", "Grep"])
+def test_ac_722_1_non_shell_tool_allowed(tmp_path: Path, tool: str) -> None:
+    """AC-722-1: a tool other than Bash or PowerShell is allowed, even when its input mentions git push."""
+    assert guard(tmp_path, "git push origin main", tool=tool) == 0
+
+
+@pytest.mark.parametrize("text", ["not json", "", "[]", "null", "{}", '{"tool_name": "Bash"}',
+                                  '{"tool_name": "Bash", "tool_input": "git push origin main"}',
+                                  '{"tool_name": "PowerShell", "tool_input": "git push origin main"}'])
+def test_ac_722_1_invalid_hook_json_allowed(tmp_path: Path, text: str) -> None:
+    """AC-722-1 / FR-725: input that is not valid hook JSON is allowed (exit 0) so a guard bug can't stop work."""
+    assert guard_push.main(text, root=tmp_path, git_runner=FakeGit()) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_725_shell_tool_without_command_allowed(tmp_path: Path, tool: str) -> None:
+    """FR-725 edge: a Bash or PowerShell call with no command field is allowed."""
+    assert guard(tmp_path, None, tool=tool) == 0
+
+
+def test_fr_723_unbalanced_quote_without_push_allowed(tmp_path: Path) -> None:
+    """FR-723 fallback negative: a command that can't be tokenized but names no push or merge is allowed."""
+    assert guard(tmp_path, 'echo "unclosed') == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Always blocked (AC-723-1, FR-722, FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+ALWAYS_BLOCKED = [
+    "gh pr merge 4",
+    "git push origin main",
+    "git push origin HEAD:main",
+    "git add . && gh pr merge 4 --squash",
+    "git push origin refs/heads/main",
+    "git push origin feat:main",
+    "git push origin feat:refs/heads/main",
+    "git push -u origin main",
+    "git push --force origin main",
+    "ls; git push origin main",
+    "false || gh pr merge 4 --admin",
+    "echo x | gh pr merge 4",
+    "git status\ngit push origin main",
+    # AC-723-1 wrapper and compound forms (review finding P1)
+    "bash -c 'git push origin main'",
+    "sh -c 'gh pr merge 4'",
+    "(git push origin main)",
+    "true & git push origin main",
+    "echo $(git push origin main)",
+    # Bash-only backtick substitution is in BASH_ALWAYS_BLOCKED (in PowerShell the backtick is an escape, FR-722)
+    "env FOO=1 git push origin main",
+    "env -i git push origin main",
+    "command git push origin main",
+    "sudo git push origin main",
+    "nohup git push origin main",
+    "GIT push origin main",
+    "Gh pr merge 4",
+    '"C:/Program Files/Git/cmd/git.exe" push origin main',
+    "/usr/bin/git push origin main",
+    "gh api -X PUT repos/o/r/pulls/4/merge",
+    "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    'pwsh -Command "git push origin main"',
+    'powershell -Command "gh pr merge 4"',
+    'eval "git push origin main"',
+    # AC-723-1 refspec parsing (review finding P2)
+    "git push --signed origin main",
+    "git push --signed=yes origin main",
+    "git push --all origin",
+    "git push --mirror origin",
+    "git push --branches origin",
+    # FR-723 tokenizing fallback
+    'git push origin main "',
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ALWAYS_BLOCKED)
+def test_ac_723_1_blocked_without_marker(tmp_path: Path, command: str, tool: str,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1: gh pr merge, a gh api merge and a push to main are blocked (exit 2, reason on stderr) with no
+    marker, in every wrapped or compound form, through Bash and PowerShell."""
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert capsys.readouterr().err.strip()
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ALWAYS_BLOCKED)
+def test_ac_723_1_blocked_with_marker(tmp_path: Path, command: str, tool: str,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1: the same commands stay blocked when HEAD has an allow_push marker."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert capsys.readouterr().err.strip()
+
+
+@pytest.mark.parametrize("command", ALWAYS_BLOCKED)
+def test_ac_723_1_check_returns_reason(tmp_path: Path, command: str) -> None:
+    """AC-723-1: check() returns a reason for each listed command, with or without a marker, on a feature branch."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH)
+    assert guard_push.check(command, None, tmp_path, FEATURE_BRANCH)
+
+
+@pytest.mark.parametrize("command", ["git push origin maintenance", "git push origin feat/main-fix",
+                                     "git push origin main-backup", "git push origin HEAD:feat",
+                                     "git push --signed origin feat"])
+def test_fr_723_destinations_that_are_not_main(tmp_path: Path, command: str) -> None:
+    """FR-723 negative: a branch whose name only contains 'main' is not main, and `--signed` does not take the
+    remote as its value; with a marker these are allowed even while on main (explicit destination)."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, command) == 0
+    assert guard(tmp_path, command, git=FakeGit(branch=MAIN)) == 0
+
+
+def test_fr_723_head_refspec_on_main_to_feature_allowed_with_marker(tmp_path: Path) -> None:
+    """FR-723 edge: HEAD:feat while on main pushes to feat, not main; with a marker it is allowed."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, "git push origin HEAD:feat", git=FakeGit(branch=MAIN)) == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Current-branch resolution (AC-723-1, FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+CURRENT_BRANCH_FORMS = ["git push origin HEAD", "git push origin @", "git push", "git push origin",
+                        "git push -u origin HEAD"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+def test_ac_723_1_current_branch_main_blocked_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-723-1: `git push origin HEAD`, `@`, and a push with no refspec resolve to the current branch; on main
+    they are blocked even with a marker."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, command, tool=tool, git=FakeGit(branch=MAIN)) == 2
+
+
+@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+def test_ac_723_1_check_current_branch_main_blocked(tmp_path: Path, command: str) -> None:
+    """AC-723-1: check() with current_branch main blocks the current-branch forms even with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN)
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+def test_fr_723_current_branch_feature_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-723 / FR-724 negative: on a feature branch the current-branch forms are allowed with a marker and
+    blocked without one."""
+    git = FakeGit(branch=FEATURE_BRANCH)
+    assert guard(tmp_path, command, tool=tool, git=git) == 2
+    write_marker(tmp_path)
+    assert guard(tmp_path, command, tool=tool, git=git) == 0
+    assert ["rev-parse", "--abbrev-ref", "HEAD"] in git.calls
+
+
+@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+def test_fr_723_check_current_branch_feature_allowed(tmp_path: Path, command: str) -> None:
+    """FR-723: check() with current_branch feat allows the current-branch forms when HEAD has a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Marker-gated push (AC-724-1, FR-724)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_724_1_push_without_marker_blocked(tmp_path: Path, tool: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-724-1: git push -u origin feat with no marker is blocked and tells Claude to run the code-reviewer."""
+    assert guard(tmp_path, "git push -u origin feat", tool=tool) == 2
+    err = capsys.readouterr().err
+    assert "code-reviewer" in err
+    assert "/review-push" in err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_724_1_push_with_marker_allowed(tmp_path: Path, tool: str) -> None:
+    """AC-724-1: the same push is allowed with a HEAD marker holding allow_push true."""
+    write_marker(tmp_path)
+    git = FakeGit()
+    assert guard(tmp_path, "git push -u origin feat", tool=tool, git=git) == 0
+    assert ["rev-parse", "HEAD"] in git.calls
+
+
+WRAPPED_FEATURE_PUSHES = ["bash -c 'git push origin feat'", "(git push origin feat)", "true & git push origin feat",
+                          "env FOO=1 git push origin feat", "command git push origin feat",
+                          "GIT push origin feat", 'pwsh -Command "git push origin feat"',
+                          'eval "git push origin feat"', "echo $(git push origin feat)",
+                          "git push --signed origin feat"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", WRAPPED_FEATURE_PUSHES)
+def test_fr_724_wrapped_feature_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-722 / FR-724: a non-main push inside a wrapper or compound form is blocked without a marker and
+    allowed with one."""
+    assert guard(tmp_path, command, tool=tool) == 2
+    write_marker(tmp_path)
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_724_marker_allow_push_false_blocked(tmp_path: Path) -> None:
+    """FR-724: a marker with allow_push false does not allow the push."""
+    write_marker(tmp_path, allow_push=False)
+    assert guard(tmp_path, "git push -u origin feat") == 2
+
+
+def test_fr_724_marker_for_other_commit_blocked(tmp_path: Path) -> None:
+    """FR-724: a marker for a different commit does not allow pushing HEAD."""
+    write_marker(tmp_path, sha=OTHER_SHA)
+    assert guard(tmp_path, "git push -u origin feat") == 2
+
+
+def test_fr_724_corrupt_marker_blocked(tmp_path: Path) -> None:
+    """FR-724 edge: a marker that is not valid JSON does not allow the push."""
+    folder = tmp_path / ".deliver" / "reviewed"
+    folder.mkdir(parents=True)
+    (folder / f"{HEAD_SHA}.json").write_text("not json", encoding="utf-8")
+    assert guard(tmp_path, "git push -u origin feat") == 2
+
+
+@pytest.mark.parametrize("command", ["git push", "git push origin", "git add . && git commit -m x && git push"])
+def test_fr_724_other_push_forms_need_marker(tmp_path: Path, command: str) -> None:
+    """FR-722 / FR-724: bare and chained git push forms on a feature branch are blocked without a marker and
+    allowed with one."""
+    assert guard(tmp_path, command) == 2
+    write_marker(tmp_path)
+    assert guard(tmp_path, command) == 0
+
+
+def test_fr_724_commit_message_with_push_then_real_push_needs_marker(tmp_path: Path) -> None:
+    """FR-722 / FR-724: a quoted message mentioning main does not make the real push after it a push to main."""
+    command = 'git commit -m "prep for main" && git push origin feat'
+    assert guard(tmp_path, command) == 2
+    write_marker(tmp_path)
+    assert guard(tmp_path, command) == 0
+
+
+def test_fr_724_check_with_no_head_blocks_push(tmp_path: Path) -> None:
+    """FR-724 edge: when HEAD can't be read, a push is blocked (no marker can match)."""
+    write_marker(tmp_path)
+    assert guard_push.check("git push -u origin feat", None, tmp_path)
+
+
+def test_fr_724_check_allows_with_marker(tmp_path: Path) -> None:
+    """FR-724: check() returns None for a non-main push when HEAD's marker allows it."""
+    write_marker(tmp_path)
+    assert guard_push.check("git push -u origin feat", HEAD_SHA, tmp_path) is None
+    assert guard_push.check("ls", HEAD_SHA, tmp_path) is None
+
+
+def test_fr_724_root_defaults_to_hook_cwd(tmp_path: Path) -> None:
+    """FR-724: with no root given, markers are read under the cwd from the hook JSON."""
+    write_marker(tmp_path)
+    assert guard_push.main(hook_json("git push -u origin feat", cwd=tmp_path), git_runner=FakeGit()) == 0
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    assert guard_push.main(hook_json("git push -u origin feat", cwd=other), git_runner=FakeGit()) == 2
+
+
+def test_fr_722_git_global_option_before_push_still_guarded(tmp_path: Path) -> None:
+    """FR-722 / FR-724 edge: `git -C <dir> push` is still a git push and needs a marker."""
+    assert guard(tmp_path, "git -C . push origin feat") == 2
+    write_marker(tmp_path)
+    assert guard(tmp_path, "git -C . push origin feat") == 0
+
+
+def test_fr_722_empty_command_allowed(tmp_path: Path) -> None:
+    """FR-725 edge: an empty or blank command is allowed."""
+    assert guard(tmp_path, "") == 0
+    assert guard(tmp_path, "   \n") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Revised FR-722 / FR-723: shell-aware tokenizing (check(..., shell=...))
+# ---------------------------------------------------------------------------------------------------------------
+
+
+SHELL_BRANCH = "feat"
+
+BASH_ALWAYS_BLOCKED = [
+    "{ git push origin main; }",
+    "if true; then git push origin main; fi",
+    "if git push origin main; then echo ok; fi",
+    "for x in 1; do git push origin main; done",
+    "while false; do :; done; ! git push origin main",
+    "! git push origin main",
+    "bash -lc 'git push origin main'",
+    "bash -ec 'git push origin main'",
+    "git \\\n  push origin main",
+    "timeout 60 git push origin main",
+    "nice -n 10 git push origin main",
+    '"C:\\Program Files\\Git\\cmd\\git.exe" push origin main',
+    "B=main; git push origin HEAD:$B",
+    "{ gh pr merge 4; }",
+    "echo `git push origin main`",
+]
+
+POWERSHELL_ALWAYS_BLOCKED = [
+    '& "C:\\Program Files\\Git\\cmd\\git.exe" push origin main',
+    "C:\\Git\\cmd\\git.exe push origin main",
+    "iex 'git push origin main'",
+    'Invoke-Expression "git push origin main"',
+    "git push origin ma`in",
+    "gh pr merge 4",
+]
+
+SHELL_ALWAYS_BLOCKED = ([("Bash", c) for c in BASH_ALWAYS_BLOCKED]
+                        + [("PowerShell", c) for c in POWERSHELL_ALWAYS_BLOCKED])
+
+SHELL_NEEDS_MARKER = [
+    ("PowerShell", "git push origin `\n  feature"),
+    ("PowerShell", "git pu`sh origin feature"),
+    ("Bash", "echo it's; git push origin feature"),
+]
+
+SHELL_ALLOWED = [
+    ("Bash", 'git commit -m "path C:\\temp; git push origin main"'),
+    ("PowerShell", 'Write-Output "git push origin main"'),
+    ("Bash", "echo it's fine"),
+    ("PowerShell", "echo `git push origin main`"),
+]
+
+
+@pytest.mark.parametrize(("shell", "command"), SHELL_ALWAYS_BLOCKED)
+def test_fr_722_shell_forms_blocked_without_marker(tmp_path: Path, shell: str, command: str) -> None:
+    """FR-722 / FR-723 (AC-723-1): shell words, combined flags, wrappers with arguments, continuations, quoted
+    Windows paths, variable destinations, iex/Invoke-Expression and PowerShell backtick escapes still reach a
+    push to main or gh pr merge; check() blocks with no marker on a feature branch."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
+    assert guard_push.check(command, None, tmp_path, SHELL_BRANCH, shell=shell)
+
+
+@pytest.mark.parametrize(("shell", "command"), SHELL_ALWAYS_BLOCKED)
+def test_fr_723_shell_forms_blocked_with_marker(tmp_path: Path, shell: str, command: str) -> None:
+    """FR-723 (AC-723-1): the same commands stay blocked when HEAD has an allow_push marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
+
+
+@pytest.mark.parametrize(("shell", "command"), SHELL_NEEDS_MARKER)
+def test_fr_723_shell_feature_push_needs_marker(tmp_path: Path, shell: str, command: str) -> None:
+    """FR-722 / FR-723 / FR-724: a PowerShell backtick continuation or escape inside a feature push, and an
+    untokenizable Bash command naming git push (raw-text fallback), are blocked without a marker and allowed
+    with one."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) is None
+
+
+@pytest.mark.parametrize(("shell", "command"), SHELL_ALLOWED)
+def test_fr_722_shell_quoted_or_unparsable_text_allowed(tmp_path: Path, shell: str, command: str) -> None:
+    """FR-722 / FR-723 negative (AC-722-1): a Bash double-quoted backslash is literal so the message stays data,
+    a PowerShell quoted string is data, and an untokenizable command naming no push is allowed with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) is None
+
+
+def test_fr_722_check_shell_defaults_to_bash(tmp_path: Path) -> None:
+    """FR-722: calls without shell keep working and behave as Bash."""
+    command = "{ git push origin main; }"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH) == guard_push.check(
+        command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell="Bash")
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH)
+
+
+def test_fr_722_main_passes_powershell_tool_name(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-722 / FR-723 (AC-723-1): main() passes the hook tool_name as shell; a PowerShell payload running
+    `iex 'git push origin main'` exits 2 with a reason, even with a marker."""
+    assert guard(tmp_path, "iex 'git push origin main'", tool="PowerShell", git=FakeGit(branch=SHELL_BRANCH)) == 2
+    assert capsys.readouterr().err.strip()
+    write_marker(tmp_path)
+    assert guard(tmp_path, "iex 'git push origin main'", tool="PowerShell", git=FakeGit(branch=SHELL_BRANCH)) == 2
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# tools/guard_push.sh end to end (FR-725, FR-726)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _usable_bash() -> str | None:
+    """A bash that runs scripts here; the Windows WSL launcher in System32 is skipped (it can't see C:/ paths)."""
+    found = shutil.which("bash")
+    if not found or "system32" in found.lower():
+        return None
+    return found
+
+
+def run_guard_sh(tmp_path: Path, payload: str) -> subprocess.CompletedProcess[str]:
+    bash = _usable_bash()
+    if bash is None:
+        pytest.skip("no usable bash on PATH")
+    assert GUARD_SH.is_file(), "tools/guard_push.sh is missing"
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": ROOT.as_posix()}
+    return subprocess.run([bash, GUARD_SH.as_posix()], input=payload, capture_output=True, text=True,
+                          cwd=tmp_path, env=env, timeout=60, check=False)
+
+
+def test_fr_725_guard_sh_blocks_push_to_main(tmp_path: Path) -> None:
+    """FR-725 / FR-726: tools/guard_push.sh, fed Bash hook JSON for `git push origin main`, exits 2."""
+    done = run_guard_sh(tmp_path, hook_json("git push origin main", cwd=tmp_path))
+    assert done.returncode == 2, done.stderr
+    assert done.stderr.strip()
+
+
+def test_fr_725_guard_sh_blocks_powershell_merge(tmp_path: Path) -> None:
+    """FR-725 / FR-726: tools/guard_push.sh blocks a PowerShell `gh pr merge` (exit 2)."""
+    done = run_guard_sh(tmp_path, hook_json("gh pr merge 4", tool="PowerShell", cwd=tmp_path))
+    assert done.returncode == 2, done.stderr
+
+
+def test_fr_725_guard_sh_allows_harmless_command(tmp_path: Path) -> None:
+    """FR-725 negative: tools/guard_push.sh allows `ls` (exit 0)."""
+    done = run_guard_sh(tmp_path, hook_json("ls", cwd=tmp_path))
+    assert done.returncode == 0, done.stderr
+
+
+def test_fr_725_guard_sh_allows_invalid_json(tmp_path: Path) -> None:
+    """FR-725 edge: tools/guard_push.sh allows input that is not hook JSON (exit 0)."""
+    done = run_guard_sh(tmp_path, "not json")
+    assert done.returncode == 0, done.stderr

@@ -1,0 +1,22 @@
+# Tasks: code review before every push
+
+Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
+
+- [x] T701 Spec, plan and tasks for 007
+- [~] T702 Tests from the ACs (Test Writer)
+- [~] T703 `ci_review.py --local` and the `pre_push` config (FR-701 to FR-703, FR-711)
+- [~] T704 `pre_push.py`, `.githooks/pre-push`, `install_hooks.sh` (FR-712 to FR-715)
+- [~] T705 `mark_reviewed.py`, `guard_push.py`, `.claude/settings.json`, `/review-push`, `/deliver` step 4 (FR-721 to FR-726)
+- [~] T706 Copilot instructions and claude-mem docs and settings (FR-731, FR-732, FR-741, FR-742)
+- [~] T707 architecture.md, CLAUDE.md, quickstart
+- [ ] T708 A person runs `bash tools/install_hooks.sh` and `/plugin install claude-mem@thedotmack` on their machine
+- [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
+
+## Traceability
+
+| Requirement | Task |
+|---|---|
+| FR-701 to FR-703, FR-711 | T702, T703 |
+| FR-712 to FR-715 | T702, T704 |
+| FR-721 to FR-726 | T702, T705 |
+| FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |

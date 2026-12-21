@@ -1,0 +1,436 @@
+"""Claude Code PreToolUse hook: no unreviewed pushes, no pushes to main, no merges (spec 007, FR-722 to FR-725).
+
+Registered in .claude/settings.json for the Bash and PowerShell tools (through tools/guard_push.sh). Reads:
+    {"tool_name": "Bash", "tool_input": {"command": "..."}, "cwd": "..."}
+
+- `gh pr merge`, a `gh api` merge call, or a `git push` whose destination is `main`: always blocked (exit 2).
+  A person merges (Article VIII).
+- Any other `git push`: blocked until the Code Review Agent reviewed HEAD, that is until
+  .deliver/reviewed/<HEAD sha>.json holds "allow_push": true (written by tools/mark_reviewed.py).
+- `git push --dry-run` or `--help`, other commands, other tools, and input that is not hook JSON: allowed (exit 0).
+
+The command is tokenized with quoting respected, so quoted text and heredoc bodies (commit messages) are data.
+Commands inside `$(...)`, backticks, `bash -c '...'`, `pwsh -Command ...` and `eval` are checked too, and wrappers
+such as `env`, `command` and `sudo` are skipped. Standard library only. Developer tooling, not the product.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+ALLOW, BLOCK = 0, 2
+MAIN = "main"
+SHELL_TOOLS = ("Bash", "PowerShell")
+MAX_DEPTH = 5
+
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_GIT_OPTS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+_PUSH_OPTS_WITH_VALUE = {"--repo", "--receive-pack", "--exec", "-o", "--push-option"}
+_GH_OPTS_WITH_VALUE = {"-r", "--repo", "--hostname"}
+_WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "xargs", "builtin", "nice", "stdbuf", "timeout"}
+_WRAPPER_OPTS_WITH_VALUE = {"-u", "-C", "-S", "-n", "-k", "-s", "-g"}
+_KEYWORDS = {"{", "}", "!", "if", "then", "do", "else", "elif", "while", "until"}
+_POSIX_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_POWERSHELLS = {"pwsh", "powershell"}
+_PS_SCRIPT_FLAGS = {"-c", "-command", "-commandwithargs"}
+_EVALS = {"eval", "iex", "invoke-expression"}
+_POSIX_C_FLAG = re.compile(r"-[a-z]*c[a-z]*")
+_FALLBACK_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.IGNORECASE | re.DOTALL)
+_FALLBACK_MAIN = re.compile(r"\bgit\b.*\bpush\b.*\bmain\b", re.IGNORECASE | re.DOTALL)
+_FALLBACK_MERGE = re.compile(r"\bgh\b.*\bmerge", re.IGNORECASE | re.DOTALL)
+_OPERATORS = ";&|()"
+
+GitRunner = Callable[[list[str]], str]
+
+NEED_REVIEW = ("Push blocked: HEAD has not been reviewed. Run the code-reviewer agent on the unpushed commits "
+               "first: /review-push (or /deliver, which records its review). Spec 007, FR-724.")
+NO_MERGE = "Blocked: only a person merges PRs (Article VIII). Ask the developer to merge on GitHub."
+NO_MAIN = "Blocked: pushing to main is never allowed from Claude. Push a feature branch and open a PR."
+
+
+class _Unparsable(ValueError):
+    """The command has unbalanced quotes or substitutions."""
+
+
+# --------------------------------------------------------------------------------------------- lexer
+
+
+class _Lexer:
+    """Split a shell command into simple commands (lists of words), the way a shell would see them."""
+
+    def __init__(self, text: str, powershell: bool = False) -> None:
+        self.text = text
+        self.powershell = powershell  # PowerShell: backslash is literal, backtick escapes
+        self.i = 0
+        self.commands: list[list[str]] = []
+        self.nested: list[str] = []          # text of $(...) and `...` to check on its own
+        self.words: list[str] = []
+        self.word: list[str] = []
+        self.in_word = False
+        self.heredocs: list[tuple[str, bool]] = []
+        self.expect_heredoc = False
+        self.heredoc_strip_tabs = False
+
+    def run(self) -> tuple[list[list[str]], list[str]]:
+        while self.i < len(self.text):
+            self._step(self.text[self.i])
+        self._end_command()
+        return self.commands, self.nested
+
+    def _add(self, chars: str) -> None:
+        self.word.append(chars)
+        self.in_word = True
+
+    def _end_word(self) -> None:
+        if not self.in_word:
+            return
+        word = "".join(self.word)
+        self.word, self.in_word = [], False
+        if self.expect_heredoc:  # the word after << is the delimiter, not a command word
+            self.expect_heredoc = False
+            self.heredocs.append((word, self.heredoc_strip_tabs))
+            return
+        self.words.append(word)
+
+    def _end_command(self) -> None:
+        self._end_word()
+        if self.words:
+            self.commands.append(self.words)
+        self.words = []
+
+    def _step(self, ch: str) -> None:
+        text = self.text
+        if ch in " \t\r":
+            self._end_word()
+            self.i += 1
+        elif ch == "\n":
+            self._end_command()
+            self.i += 1
+            self._skip_heredoc_bodies()
+        elif ch == "'":
+            end = text.find("'", self.i + 1)
+            if end == -1:
+                raise _Unparsable("unclosed single quote")
+            self._add(text[self.i + 1:end])
+            self.i = end + 1
+        elif ch == '"':
+            self._double_quoted()
+        elif ch == "\\" and self.powershell:
+            self._add(ch)
+            self.i += 1
+        elif ch == "\\" and self.i + 1 < len(text):
+            if text[self.i + 1] != "\n":  # backslash-newline is a line continuation
+                self._add(text[self.i + 1])
+            self.i += 2
+        elif ch == "`" and self.powershell:
+            self._powershell_escape()
+        elif ch == "$" and text.startswith("$(", self.i):
+            self._add(self._substitution(self.i + 2))
+        elif ch == "`":
+            self._add(self._backticks(self.i + 1))
+        elif ch == "<" and text.startswith("<<", self.i) and not text.startswith("<<<", self.i):
+            self._end_word()
+            self.i += 2
+            self.heredoc_strip_tabs = text.startswith("-", self.i)
+            if self.heredoc_strip_tabs:
+                self.i += 1
+            self.expect_heredoc = True
+        elif ch in "<>":
+            self._end_word()
+            self.i += 1
+            if self.i < len(text) and text[self.i] == "&":  # 2>&1
+                self.i += 1
+        elif ch in _OPERATORS:
+            self._end_command()
+            self.i += 1
+        else:
+            self._add(ch)
+            self.i += 1
+
+    def _double_quoted(self) -> None:
+        text, j, out = self.text, self.i + 1, []
+        while True:
+            if j >= len(text):
+                raise _Unparsable("unclosed double quote")
+            ch = text[j]
+            if ch == '"':
+                break
+            if ch == "\\" and not self.powershell and j + 1 < len(text) and text[j + 1] in '$`"\\\n':
+                if text[j + 1] != "\n":
+                    out.append(text[j + 1])
+                j += 2
+            elif ch == "`" and self.powershell and j + 1 < len(text):
+                if text[j + 1] not in "\r\n":
+                    out.append(text[j + 1])
+                j += 2
+            elif text.startswith("$(", j):
+                self.i = j
+                out.append(self._substitution(j + 2))
+                j = self.i
+            elif ch == "`":
+                self.i = j
+                out.append(self._backticks(j + 1))
+                j = self.i
+            else:
+                out.append(ch)
+                j += 1
+        self._add("".join(out))
+        self.i = j + 1
+
+    def _powershell_escape(self) -> None:
+        """PowerShell backtick: escapes the next character; before a newline it continues the line."""
+        nxt = self.text[self.i + 1:self.i + 2]
+        if nxt == "\r" and self.text[self.i + 2:self.i + 3] == "\n":
+            self.i += 3
+        elif nxt == "\n":
+            self.i += 2
+        else:
+            self._add(nxt)
+            self.i += 2
+
+    def _substitution(self, start: int) -> str:
+        depth, j = 1, start
+        while j < len(self.text) and depth:
+            if self.text[j] == "(":
+                depth += 1
+            elif self.text[j] == ")":
+                depth -= 1
+            j += 1
+        if depth:
+            raise _Unparsable("unclosed $(")
+        self.nested.append(self.text[start:j - 1])
+        self.i = j
+        return "$(...)"
+
+    def _backticks(self, start: int) -> str:
+        end = self.text.find("`", start)
+        if end == -1:
+            raise _Unparsable("unclosed backtick")
+        self.nested.append(self.text[start:end])
+        self.i = end + 1
+        return "`...`"
+
+    def _skip_heredoc_bodies(self) -> None:
+        """Drop the body lines of pending heredocs: they are data (for example a commit message)."""
+        while self.heredocs:
+            delimiter, strip_tabs = self.heredocs.pop(0)
+            while self.i < len(self.text):
+                end = self.text.find("\n", self.i)
+                end = len(self.text) if end == -1 else end
+                line = self.text[self.i:end].rstrip("\r")
+                self.i = end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+
+
+def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> list[list[str]]:
+    """Every simple command in `command`, including those inside substitutions and `sh -c` scripts."""
+    if depth > MAX_DEPTH:
+        return []
+    commands, nested = _Lexer(command, powershell).run()
+    found: list[list[str]] = []
+    for words in commands:
+        words = _unwrap(words)
+        inner = _inner_script(words, powershell)
+        if inner is not None:
+            found.extend(_simple_commands(inner[0], depth + 1, inner[1]))
+        elif words:
+            found.append(words)
+    for text in nested:
+        found.extend(_simple_commands(text, depth + 1, powershell))
+    return found
+
+
+# --------------------------------------------------------------------------------------------- analysis
+
+
+def _name(word: str) -> str:
+    base = re.split(r"[\\/]", word)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        base = base.removesuffix(suffix)
+    return base
+
+
+def _unwrap(words: list[str]) -> list[str]:
+    """Drop leading assignments and wrappers such as `env -i FOO=1`, `command`, `sudo -E`."""
+    i = 0
+    while i < len(words):
+        if _ASSIGNMENT.match(words[i]):
+            i += 1
+            continue
+        name = _name(words[i])
+        if words[i] in _KEYWORDS:
+            i += 1
+            continue
+        if name == "env" or name in _WRAPPERS:
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
+                i += 2 if words[i] in _WRAPPER_OPTS_WITH_VALUE else 1
+            if name == "timeout" and i < len(words):  # timeout DURATION command
+                i += 1
+            continue
+        break
+    return words[i:]
+
+
+def _inner_script(words: list[str], powershell: bool) -> tuple[str, bool] | None:
+    """(script, is PowerShell) of `bash -lc '...'`, `pwsh -Command ...`, `cmd /c ...`, `eval` or `iex`, else None."""
+    if not words:
+        return None
+    name = _name(words[0])
+    if name in _EVALS:
+        return " ".join(words[1:]), powershell or name != "eval"
+    for k, word in enumerate(words[1:], start=1):
+        flag = word.lower()
+        if (name in _POSIX_SHELLS and _POSIX_C_FLAG.fullmatch(flag)) or (name == "cmd" and flag in ("/c", "/k")):
+            return " ".join(words[k + 1:]), False
+        if name in _POWERSHELLS and flag in _PS_SCRIPT_FLAGS:
+            return " ".join(words[k + 1:]), True
+    return None
+
+
+def _git_subcommand(words: list[str]) -> tuple[str | None, list[str]]:
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in _GIT_OPTS_WITH_VALUE or words[i] == "-C" else 1
+    return (words[i].lower(), words[i + 1:]) if i < len(words) else (None, [])
+
+
+def _gh_blocked(words: list[str]) -> bool:
+    rest, i = [], 1
+    while i < len(words):
+        word = words[i]
+        if word.lower() in _GH_OPTS_WITH_VALUE:
+            i += 2
+            continue
+        rest.append(word)
+        i += 1
+    lowered = [w.lower() for w in rest]
+    if lowered[:2] == ["pr", "merge"]:
+        return True
+    return bool(lowered) and lowered[0] == "api" and any("/merge" in w or "mergepullrequest" in w for w in lowered)
+
+
+def _destination(spec: str, current_branch: str | None) -> str | None:
+    spec = spec.lstrip("+")
+    dst = spec.split(":")[-1] if ":" in spec else spec
+    if dst in ("HEAD", "@", ""):
+        dst = current_branch or ""
+    if "$" in dst:  # a variable could name main; the guard doesn't expand it
+        return MAIN
+    return dst.removeprefix("refs/heads/") or None
+
+
+def _push_verdict(args: list[str], current_branch: str | None) -> str | None:
+    """'main', 'push' or None (dry run or help) for the arguments of `git push`."""
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--dry-run", "-n", "--help", "-h"):
+            return None
+        if arg in ("--all", "--mirror", "--branches"):
+            return "main"
+        if arg in _PUSH_OPTS_WITH_VALUE:
+            i += 2
+            continue
+        if not arg.startswith("-"):
+            positional.append(arg)
+        i += 1
+    refspecs = positional[1:]
+    destinations = [_destination(s, current_branch) for s in refspecs] or [current_branch]
+    return "main" if MAIN in destinations else "push"
+
+
+def _reviewed(root: Path, head_sha: str | None) -> bool:
+    if not head_sha:
+        return False
+    try:
+        marker = json.loads((root / ".deliver" / "reviewed" / f"{head_sha}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(marker, dict) and marker.get("allow_push") is True
+
+
+def check(command: str, head_sha: str | None, root: Path, current_branch: str | None = None,
+          shell: str = "Bash") -> str | None:
+    """The reason to block this shell command, or None to allow it."""
+    try:
+        commands = _simple_commands(command, powershell=shell == "PowerShell")
+    except _Unparsable:  # FR-723: can't tokenize, so judge the raw text
+        raw = command.replace("`", "")
+        if _FALLBACK_MERGE.search(raw):
+            return NO_MERGE
+        if _FALLBACK_MAIN.search(raw):
+            return NO_MAIN
+        if _FALLBACK_PUSH.search(raw) and not _reviewed(root, head_sha):
+            return NEED_REVIEW
+        return None
+    needs_review = False
+    for words in commands:
+        name = _name(words[0])
+        if name == "gh" and _gh_blocked(words):
+            return NO_MERGE
+        if name != "git":
+            continue
+        sub, args = _git_subcommand(words)
+        if sub != "push":
+            continue
+        verdict = _push_verdict(args, current_branch)
+        if verdict == "main":
+            return NO_MAIN
+        needs_review = needs_review or verdict == "push"
+    if needs_review and not _reviewed(root, head_sha):
+        return NEED_REVIEW
+    return None
+
+
+# --------------------------------------------------------------------------------------------- hook
+
+
+def _run_git(root: Path) -> GitRunner:
+    def run(args: list[str]) -> str:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise RuntimeError(done.stderr.strip())
+        return done.stdout
+    return run
+
+
+def _git_value(git: GitRunner, args: list[str]) -> str | None:
+    try:
+        return git(args).strip() or None
+    except Exception:  # noqa: BLE001 - no repo or no git: nothing can match, so a push stays blocked
+        return None
+
+
+def main(stdin_text: str | None = None, root: Path | None = None, git_runner: GitRunner | None = None) -> int:
+    text = sys.stdin.read() if stdin_text is None else stdin_text
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return ALLOW  # FR-725: never stop all shell use because of a guard input problem
+    if not isinstance(payload, dict) or payload.get("tool_name") not in SHELL_TOOLS:
+        return ALLOW
+    tool_input = payload.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        return ALLOW
+    root = root or Path(payload.get("cwd") or ".")
+    git = git_runner or _run_git(root)
+    head = _git_value(git, ["rev-parse", "HEAD"])
+    branch = _git_value(git, ["rev-parse", "--abbrev-ref", "HEAD"])
+    reason = check(command, head, root, branch, shell=payload["tool_name"])
+    if reason:
+        sys.stderr.write(reason + "\n")
+        return BLOCK
+    return ALLOW
+
+
+if __name__ == "__main__":
+    sys.exit(main())

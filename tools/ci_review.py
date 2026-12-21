@@ -7,8 +7,12 @@ chat endpoint set in .claude/deliver.json `ci_review`, then posts the findings w
 Usage:
     python tools/ci_review.py --repo OWNER/NAME --pr N [--config .claude/deliver.json]
         [--skill .claude/skills/github-code-review/SKILL.md] [--claude-md CLAUDE.md] [--dry-run]
+    python tools/ci_review.py --local (--range BASE..HEAD | --base REF) [--config ...]   (spec 007)
 
-Exit codes: 0 clean or nothing to review, 3 blocked, 2 bad input, 4 a GitHub step failed, 5 the LLM failed.
+Local mode reviews a local commit range before a push: same prompt and model, findings on stderr, nothing posted.
+
+Exit codes: 0 clean or nothing to review, 3 blocked, 2 bad input (or a failed git command),
+4 a GitHub step failed, 5 the LLM failed.
 Developer tooling only: not part of the FWA Detection Agent product, which uses no LLM (Article IV).
 """
 
@@ -20,11 +24,12 @@ import http.client
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -59,6 +64,10 @@ Return only one fenced json block, with this shape:
 """
 
 
+class GitError(RuntimeError):
+    """A local git command failed (spec 007, local mode)."""
+
+
 class LlmError(RuntimeError):
     """The LLM call failed or its reply holds no valid findings. The message never contains the API key."""
 
@@ -77,7 +86,19 @@ class CiReviewConfig:
     exclude_paths: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class PrePushConfig:
+    block_on: tuple[str, ...]
+    on_error: str
+    max_diff_chars: int
+    truncation_severity: str
+    default_base: str
+
+
 Opener = Callable[..., Any]
+GitRunner = Callable[[list[str]], str]
+ON_ERROR_CHOICES = ("warn", "block")
+_DIFF_HEADER = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 
 
 # --------------------------------------------------------------------------------------------- config
@@ -118,6 +139,78 @@ def load_ci_config(path: Path) -> tuple[pr.DeliverConfig, CiReviewConfig]:
     if cfg.blocked_label == deliver.blocked_label:
         raise InputError(f"{where}: field 'blocked_label' must differ from the top-level blocked_label (US-503)")
     return deliver, cfg
+
+
+def load_pre_push_config(path: Path) -> PrePushConfig:
+    """Read the `pre_push` object of .claude/deliver.json (spec 007, FR-711)."""
+    with path.open(encoding="utf-8") as f:
+        raw = json.loads(f.read())
+    if not isinstance(raw, dict):
+        raise InputError(f"{path}: top level must be an object")
+    if "pre_push" not in raw:
+        raise InputError(f"{path}: missing field 'pre_push'")
+    obj = raw["pre_push"]
+    where = f"{path}: pre_push"
+    if not isinstance(obj, dict):
+        raise InputError(f"{where} must be an object")
+    block_on = pr._str_list(obj, "block_on", where)
+    unknown = [s for s in block_on if s not in pr.SEVERITIES]
+    if unknown:
+        raise InputError(f"{where}: field 'block_on' has unknown severities {unknown}")
+    cfg = PrePushConfig(block_on=block_on, on_error=pr._field(obj, "on_error", str, where),
+                        max_diff_chars=pr._field(obj, "max_diff_chars", int, where),
+                        truncation_severity=pr._field(obj, "truncation_severity", str, where),
+                        default_base=pr._field(obj, "default_base", str, where))
+    if cfg.truncation_severity not in pr.SEVERITIES:
+        raise InputError(f"{where}: field 'truncation_severity' must be one of {', '.join(pr.SEVERITIES)}")
+    if cfg.on_error not in ON_ERROR_CHOICES:
+        raise InputError(f"{where}: field 'on_error' must be one of {', '.join(ON_ERROR_CHOICES)}")
+    if isinstance(cfg.max_diff_chars, bool) or cfg.max_diff_chars < 1:
+        raise InputError(f"{where}: field 'max_diff_chars' must be at least 1")
+    if not cfg.default_base.strip():
+        raise InputError(f"{where}: field 'default_base' must not be empty")
+    return cfg
+
+
+# --------------------------------------------------------------------------------------------- git
+
+
+def run_git(args: list[str]) -> str:
+    """Run git and return stdout; raise GitError with git's message on failure."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", check=False)
+    except OSError as exc:
+        raise GitError(f"git {' '.join(args)}: {exc}") from None
+    if done.returncode != 0:
+        raise GitError(f"git {' '.join(args)}: {done.stderr.strip() or f'exit {done.returncode}'}")
+    return done.stdout
+
+
+def local_patches(range_spec: str, git: GitRunner) -> dict[str, str]:
+    """Per-file patches of a local range, keyed by new path, from the first hunk on (FR-701).
+
+    Files with no hunk (binary, pure rename) and deleted files (no new side to comment on) are left out.
+    """
+    patches: dict[str, str] = {}
+    path: str | None = None
+    rows: list[str] = []
+
+    def flush() -> None:
+        hunks = [i for i, r in enumerate(rows) if r.startswith("@@")]
+        deleted = any(r.startswith("+++ /dev/null") for r in rows)
+        if path is not None and hunks and not deleted:
+            patches[path] = "\n".join(rows[hunks[0]:]).rstrip("\n")
+
+    for row in git(["diff", "--no-color", "--no-ext-diff", range_spec]).replace("\r\n", "\n").split("\n"):
+        header = _DIFF_HEADER.match(row)
+        if header:
+            flush()
+            path, rows = header.group(2), []
+        else:
+            rows.append(row)
+    flush()
+    return patches
 
 
 # --------------------------------------------------------------------------------------------- prompt
@@ -264,19 +357,77 @@ def extract_findings_json(reply: str) -> str:
 
 def _args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="CI AI review of a PR (spec 005).")
-    p.add_argument("--repo", required=True, help="OWNER/NAME")
-    p.add_argument("--pr", required=True, type=int)
+    p.add_argument("--repo", help="OWNER/NAME (required without --local)")
+    p.add_argument("--pr", type=int, help="PR number (required without --local)")
+    p.add_argument("--local", action="store_true", help="review a local range before a push (spec 007)")
+    p.add_argument("--range", dest="range_spec", help="local mode: BASE..HEAD")
+    p.add_argument("--base", help="local mode: review REF...HEAD")
     p.add_argument("--config", type=Path, default=pr.DEFAULT_CONFIG)
     p.add_argument("--skill", type=Path, default=DEFAULT_SKILL)
     p.add_argument("--claude-md", type=Path, default=DEFAULT_CLAUDE_MD)
     p.add_argument("--dry-run", action="store_true", help="call the LLM, print the review, post nothing")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.local:
+        if (args.range_spec is None) == (args.base is None):
+            p.error("--local needs exactly one of --range or --base")
+    elif args.repo is None or args.pr is None:
+        p.error("--repo and --pr are required without --local")
+    return args
+
+
+def _print_local(findings: list[Finding], verdict: str) -> None:
+    for f in findings:
+        where = f"{f.file}:{f.line}" if f.line is not None else f.file
+        sys.stderr.write(f"[{f.severity}] {where} {f.title}\n    fix: {f.fix}\n")
+    sys.stderr.write(f"pre-push review: {verdict} ({len(findings)} finding(s))\n")
+
+
+def run_local(args: argparse.Namespace, opener: Opener, env: Mapping[str, str], git: GitRunner) -> int:
+    """Review a local range and print the findings; post nothing (spec 007, FR-701 to FR-703)."""
+    try:
+        deliver, cfg = load_ci_config(args.config)
+        push_cfg = load_pre_push_config(args.config)
+        skill_text = pr._read(args.skill)
+        claude_md = pr._read(args.claude_md)
+        hard_rules(claude_md)
+    except (InputError, OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"bad input, nothing reviewed: {exc}\n")
+        return EXIT_BAD_INPUT
+    api_key = env.get(cfg.api_key_env, "")
+    if not api_key.strip():
+        sys.stderr.write(f"{cfg.api_key_env} is not set in this shell, so the pre-push review did not run.\n")
+        return EXIT_LLM_ERROR
+    range_spec = args.range_spec or f"{args.base}...HEAD"
+    try:
+        all_patches = local_patches(range_spec, git)
+    except GitError as exc:
+        sys.stderr.write(f"git failed, nothing reviewed: {exc}\n")
+        return EXIT_BAD_INPUT
+    patches = {p: t for p, t in all_patches.items() if keep_file(p, t, cfg.exclude_paths)}
+    if not patches:
+        sys.stderr.write(f"{range_spec}: no reviewable changes after exclusions.\n")
+        return EXIT_CLEAN
+    try:
+        messages, truncated, cut_files = build_prompt(patches, skill_text, claude_md, push_cfg.max_diff_chars)
+        reply = call_llm(messages, cfg, api_key, opener=opener)
+        findings = pr.parse_findings(extract_findings_json(reply))
+    except (LlmError, InputError) as exc:
+        sys.stderr.write(_redact(f"LLM review failed: {exc}\n", api_key))
+        return EXIT_LLM_ERROR
+    if truncated:
+        findings.append(truncation_finding(push_cfg.max_diff_chars, push_cfg.truncation_severity, cut_files))
+    blocked = pr.is_blocked(findings, None, replace(deliver, block_on=frozenset(push_cfg.block_on)))
+    _print_local(findings, "BLOCKED" if blocked else "CLEAN")
+    return EXIT_BLOCKED if blocked else EXIT_CLEAN
 
 
 def main(argv: list[str] | None = None, github_factory: Callable[[str], GitHub] = GitHub,
-         opener: Opener = urllib.request.urlopen, env: Mapping[str, str] | None = None) -> int:
+         opener: Opener = urllib.request.urlopen, env: Mapping[str, str] | None = None,
+         git_runner: GitRunner | None = None) -> int:
     args = _args(argv)
     env = os.environ if env is None else env
+    if args.local:
+        return run_local(args, opener, env, git_runner or run_git)
     try:
         if not pr._REPO.match(args.repo):
             raise InputError(f"--repo '{args.repo}' is not OWNER/NAME")

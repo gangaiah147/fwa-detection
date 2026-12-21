@@ -1,0 +1,106 @@
+# Feature spec: code review before every push
+
+| Field | Value |
+|---|---|
+| Feature ID | 007-pre-push-review |
+| Status | DRAFT (2026-12-21). Needs review before merge. |
+| Governed by | `.specify/memory/constitution.md` (Articles IV, VI, VII, VIII, X) |
+| Depends on | 004 (`tools/post_review.py`, `/deliver`), 005 (`tools/ci_review.py`) |
+
+## 1. Summary
+Today code is reviewed only after it reaches GitHub: by `/deliver` (spec 004) and by the CI AI review on every PR (spec 005). This feature adds a review **before** a commit leaves the laptop:
+
+```
+git push
+  .githooks/pre-push -> tools/pre_push.py
+    commit already reviewed by the Code Review Agent (.deliver/reviewed/<sha>.json, push allowed)? -> push
+    else tools/ci_review.py --local --range <remote>..<local>   (same model, skill and rules as CI)
+      P0/P1 -> push stopped          clean -> push
+      LLM error or no key -> warn and push (on_error "warn") or stop (on_error "block")
+
+Claude Code runs "git push"
+  PreToolUse hook -> tools/guard_push.py
+    no reviewed marker for HEAD -> blocked: "run the code-reviewer agent first (or /review-push)"
+    push to main, or gh pr merge -> always blocked
+```
+
+The PR reviews of specs 004 and 005 are unchanged. GitHub Copilot code review can be added later as an advisory reviewer (section 6). The feature also records claude-mem, an optional memory plugin for Claude Code (section 7).
+
+All of this is developer tooling. The FWA Detection Agent in `src/` is unchanged and still uses no LLM (Article IV).
+
+## 2. User stories
+
+| ID | As a... | I want... | So that... |
+|---|---|---|---|
+| US-701 | Developer | my commits reviewed before they reach the remote | I fix P0/P1 problems before a PR exists |
+| US-702 | Developer | Claude to run the code-reviewer before it pushes | an agent can't push code nobody reviewed |
+| US-703 | Reviewer | `/deliver` to keep pushing its blocked draft PRs | the 004 flow keeps working |
+| US-704 | Repo owner | nobody, agent or hook, to merge PRs or push to `main` from Claude | a person stays the only one who merges (Article VIII) |
+
+## 3. Requirements: local review (`tools/ci_review.py --local`)
+
+| ID | Requirement |
+|---|---|
+| FR-701 | `tools/ci_review.py --local --range <base>..<head>` (or `--local --base <ref>`, meaning `<ref>...HEAD` by merge-base) shall read per-file patches with `git diff`, apply `ci_review.exclude_paths`, build the same prompt as CI (FR-502), call the same LLM (FR-505) and parse findings the same way (FR-506). `--repo` and `--pr` are required only without `--local`. |
+| FR-702 | In local mode the tool shall make no GitHub call and post nothing. It shall print each finding (severity, `file:line`, title, fix) and the verdict to stderr. |
+| FR-703 | Local mode shall use `pre_push.block_on` and `pre_push.max_diff_chars`. A cut diff adds the truncation finding with `pre_push.truncation_severity` (default P2, so size alone warns and doesn't stop a push; the CI review, spec 005, keeps its own P1). Exit codes: 0 clean or nothing to review, 3 blocked, 2 bad input or a failed `git` command, 5 a missing key or an LLM error. |
+
+## 4. Requirements: git pre-push hook
+
+| ID | Requirement |
+|---|---|
+| FR-711 | `.claude/deliver.json` shall have a `pre_push` object: `block_on` (subset of P0 to P3), `on_error` (`warn` or `block`), `max_diff_chars` (at least 1), `truncation_severity` (one of P0 to P3) and `default_base` (a ref, for example `origin/main`). A bad `pre_push` object is bad input. |
+| FR-712 | `tools/pre_push.py` shall read the lines git sends on stdin (`<local ref> <local sha> <remote ref> <remote sha>`). It shall skip a delete (local sha all zeros). For a new remote branch (remote sha all zeros) the range is `merge-base(default_base, local sha)..local sha`; otherwise `remote sha..local sha`. |
+| FR-713 | For each pushed commit range, when `.deliver/reviewed/<local sha>.json` exists with `"allow_push": true`, the hook shall skip the LLM review for it and say so. |
+| FR-714 | Otherwise the hook shall run the local review (FR-701). Exit 3 stops the push (hook exit 1). Exit 5 prints a warning and allows the push when `on_error` is `warn`, and stops it when `block`. Exit 2 always stops the push. |
+| FR-715 | `.githooks/pre-push` shall run `tools/pre_push.py` with the same arguments and stdin, using the first working interpreter of `.venv/Scripts/python.exe`, `.venv/bin/python`, `python3` and `python` (a candidate must run `-c ''`, which skips the Windows Store stub). With none, it stops the push with a message naming `--no-verify`. `tools/install_hooks.sh` shall run `git config core.hooksPath .githooks` and warn when no interpreter works. `git push --no-verify` skips the hook; the CI review (005) still runs on the PR. |
+
+## 5. Requirements: Claude Code push guard
+
+| ID | Requirement |
+|---|---|
+| FR-721 | `tools/mark_reviewed.py --findings <file> [--allow-blocked]` shall write `.deliver/reviewed/<HEAD sha>.json` with `sha`, `verdict` (`CLEAN` or `BLOCKED` by top-level `block_on`), `allow_push` and `reviewed_at`. `allow_push` is true when clean, or when `--allow-blocked` is given (used only by `/deliver`, whose PR stays draft and labelled `blocked`). Bad findings JSON is exit 2 and writes nothing. |
+| FR-722 | `tools/guard_push.py` shall read the Claude Code `PreToolUse` JSON from stdin and check `Bash` and `PowerShell` commands. It shall tokenize the whole command with quoting respected (so quoted text and heredoc bodies are data, not commands), split it into simple commands on `;`, `&`, `&&`, `\|\|`, `\|`, parentheses and unquoted newlines, recurse into `$(...)`, backticks, and the script argument of `bash`/`sh`/`zsh`/`pwsh`/`powershell` `-c`/`-Command` and `eval`, skip leading wrappers (`env` with its options and assignments, `command`, `exec`, `nohup`, `time`, `sudo`, `xargs`, `builtin`, `timeout` with its duration, `nice` with `-n N`) and shell words (`{`, `}`, `!`, `if`, `then`, `do`, `else`, `elif`, `while`, `until`), accept combined shell flags such as `bash -lc`, also recurse into PowerShell `iex` and `Invoke-Expression`, drop backslash-newline continuations, and compare executable names case-insensitively without path or `.exe`. For `Bash`, a backslash inside double quotes escapes only `$`, `` ` ``, `"`, `\` and newline. For `PowerShell`, a backslash is literal and the backtick is the escape and line-continuation character, not a command substitution. |
+| FR-723 | A simple command that runs `gh pr merge`, a `gh api` call whose arguments name a merge (`/merge` in a path, or `mergePullRequest`), or a `git push` whose destination resolves to `main` shall be blocked always (exit 2, reason on stderr). A destination is the part after `:` in a refspec (or the whole refspec), with `refs/heads/` removed; `HEAD` and `@` resolve to the current branch; with no refspec, the current branch; `--all`, `--mirror` and `--branches` count as main. Only an attached `--signed=...` takes a value. A destination holding a variable (`$`) counts as main. When the command can't be tokenized (for example unbalanced quotes), the guard shall remove backticks from the raw text, block if it matches `git ... push ... main` or `gh ... merge`, and treat a match of `git ... push` as a push that needs a review marker (FR-724). |
+| FR-724 | Any other `git push` shall be blocked unless `.deliver/reviewed/<HEAD sha>.json` exists with `"allow_push": true`. The message shall tell Claude to run the code-reviewer agent (or `/review-push`, or `/deliver`). `git push --dry-run`, `-n`, `--help` and `-h` are allowed. |
+| FR-725 | Other tools and commands, and input that is not valid hook JSON, shall be allowed (exit 0), so a guard bug can't stop all shell use. The hook command shall run through `tools/guard_push.sh`, which picks an interpreter as in FR-715; with none, it blocks only when the raw input mentions `git` with `push` or `gh` with `merge`, and allows everything else. |
+| FR-726 | A committed `.claude/settings.json` shall register `tools/guard_push.sh` as a `PreToolUse` hook with matcher `Bash\|PowerShell`. `.claude/commands/review-push.md` shall run the code-reviewer agent on the unpushed commits, save its JSON and call `mark_reviewed.py`. `/deliver` step 6 shall call `mark_reviewed.py --allow-blocked` as its own command, before `git push`. |
+
+## 6. GitHub Copilot (advisory, not in the gate)
+
+| ID | Requirement |
+|---|---|
+| FR-731 | `.github/copilot-instructions.md` shall state the CLAUDE.md hard rules and the P0 to P3 meanings of the `github-code-review` skill, so Copilot Chat (and Copilot review, when enabled) uses the same rules. |
+| FR-732 | Copilot review shall not be part of the Review gate. The setup for a paid plan (Pro or Pro+) is documented in the quickstart, with "Allow Copilot to approve pull requests" left off. |
+
+## 7. claude-mem (optional, local)
+
+| ID | Requirement |
+|---|---|
+| FR-741 | The committed `.claude/settings.json` shall list marketplace `thedotmack` (GitHub `thedotmack/claude-mem`) in `extraKnownMarketplaces` only. It shall not enable the plugin: each developer enables `claude-mem@thedotmack` themselves (`/plugin install`, or `enabledPlugins` in their own `.claude/settings.local.json`) after the privacy steps. No claude-mem files are copied into `.claude/skills/`. |
+| FR-742 | `docs/dev/claude-mem.md` shall give install steps, requirements, how to turn off telemetry and online opt-in, the observer provider choice that needs no new API key, `<private>` tags, where data is stored, and that it must not be enabled in a repo holding PHI or client data. |
+
+## 8. Acceptance criteria
+
+| ID | Criterion |
+|---|---|
+| AC-701-1 | `--local --range A..B` with a fake git runner and a fake LLM opener returns 0 for `{"findings": []}`, 3 for a P1 finding, and makes no GitHub call. |
+| AC-701-2 | `--local` without `GROQ_API_KEY` (env var from config) returns 5 and calls no LLM. A failing `git diff` returns 2. |
+| AC-701-3 | Without `--local`, `--repo` and `--pr` are still required (005 behavior unchanged). |
+| AC-711-1 | A `pre_push` object with an unknown severity in `block_on` or `truncation_severity`, an `on_error` other than `warn`/`block`, or `max_diff_chars` below 1 is rejected as bad input. A local review whose diff is cut and whose LLM finds nothing returns 0 with the committed config (truncation finding P2). |
+| AC-712-1 | Stdin with a delete line runs no review. A new-branch line reviews `merge-base..local`. An update line reviews `remote..local`. |
+| AC-713-1 | With `.deliver/reviewed/<sha>.json` holding `allow_push: true`, no review runs and the hook exits 0. With `allow_push: false`, the review runs. |
+| AC-714-1 | Review exit 3 gives hook exit 1. Review exit 5 gives 0 with `on_error` `warn` and 1 with `block`. Review exit 2 gives 1. |
+| AC-715-1 | `.githooks/pre-push` calls `tools/pre_push.py` and tries `.venv/Scripts/python.exe`, `.venv/bin/python`, `python3` and `python`; `tools/install_hooks.sh` sets `core.hooksPath` to `.githooks`. |
+| AC-721-1 | `mark_reviewed.py` with clean findings writes `verdict CLEAN, allow_push true`; with a P1, `BLOCKED, false`; with a P1 and `--allow-blocked`, `BLOCKED, true`; with invalid JSON, exit 2 and no file. |
+| AC-722-1 | The guard allows `ls`, `git status`, `git push --dry-run`, `git push --help`, a non-shell tool, invalid JSON input, `git commit -m "fix; git push origin main"`, and a heredoc commit message whose body has the lines `git push origin main` and `gh pr merge 4`. |
+| AC-723-1 | The guard blocks, with or without a marker, through both `Bash` and `PowerShell`: `gh pr merge 4`, `git push origin main`, `git push origin HEAD:main`, `git add . && gh pr merge 4 --squash`, `bash -c 'git push origin main'`, `(git push origin main)`, `true & git push origin main`, `echo $(git push origin main)`, `env FOO=1 git push origin main`, `command git push origin main`, `GIT push origin main`, `gh api -X PUT repos/o/r/pulls/4/merge`, `git push --signed origin main`, and `git push origin HEAD` or `git push origin @` while on main. |
+| AC-724-1 | The guard blocks `git push -u origin feat` with no marker and allows it with a marker holding `allow_push: true`, through both `Bash` and `PowerShell`. |
+| AC-726-1 | `.claude/settings.json` is valid JSON, has a `PreToolUse` entry whose matcher covers `Bash` and `PowerShell` and runs `guard_push.sh`, lists marketplace `thedotmack`, and does not enable `claude-mem@thedotmack`. |
+| AC-731-1 | `.github/copilot-instructions.md` names each hard rule and P0 to P3. |
+
+## 9. Out of scope and limits (POC)
+- The guard checks HEAD's marker. `git push origin other-branch` from a different HEAD is checked against HEAD, not that branch.
+- A determined user can bypass both hooks (`--no-verify`, or editing settings). The PR reviews (004, 005) remain the gate of record.
+- The local review sends the diff to the LLM in `ci_review` (Groq), as CI does. Each developer uses their own `GROQ_API_KEY` from their shell. The repo holds synthetic data only.
+- Blocking mutating `kubectl` (003 T309) is not covered here.
