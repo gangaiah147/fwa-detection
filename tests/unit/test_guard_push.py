@@ -422,7 +422,6 @@ SHELL_ALWAYS_BLOCKED = ([("Bash", c) for c in BASH_ALWAYS_BLOCKED]
 SHELL_NEEDS_MARKER = [
     ("PowerShell", "git push origin `\n  feature"),
     ("PowerShell", "git pu`sh origin feature"),
-    ("Bash", "echo it's; git push origin feature"),
 ]
 
 SHELL_ALLOWED = [
@@ -451,12 +450,21 @@ def test_fr_723_shell_forms_blocked_with_marker(tmp_path: Path, shell: str, comm
 
 @pytest.mark.parametrize(("shell", "command"), SHELL_NEEDS_MARKER)
 def test_fr_723_shell_feature_push_needs_marker(tmp_path: Path, shell: str, command: str) -> None:
-    """FR-722 / FR-723 / FR-724: a PowerShell backtick continuation or escape inside a feature push, and an
-    untokenizable Bash command naming git push (raw-text fallback), are blocked without a marker and allowed
-    with one."""
+    """FR-722 / FR-723 / FR-724: a PowerShell backtick continuation or escape inside a feature push is blocked
+    without a marker and allowed with one."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) is None
+
+
+def test_fr_723_shell_unparsable_feature_push_blocked_with_marker(tmp_path: Path) -> None:
+    """FR-723 (revised in T716, AC-723-1): an untokenizable Bash command naming git push (raw-text fallback) counts
+    as a push to main, because the guard can't read its destination; check() is NO_MAIN without and with a
+    marker. Before T716 this case needed a marker and was allowed with one."""
+    command = "echo it's; git push origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell="Bash") == guard_push.NO_MAIN
 
 
 @pytest.mark.parametrize(("shell", "command"), SHELL_ALLOWED)
@@ -1064,24 +1072,27 @@ def test_ac_723_1_t715_powershell_midword_hash_push_to_main_blocked(tmp_path: Pa
     assert guard_push.NO_MAIN in capsys.readouterr().err
 
 
-def test_fr_724_t715_powershell_midword_hash_feature_push_needs_marker(tmp_path: Path,
-                                                                       capsys: pytest.CaptureFixture[str]) -> None:
-    """FR-722 / FR-724 (AC-724-1): in PowerShell, a feature push around a `{#` mid-word hash is unparsable and the
-    raw-text fallback treats it as a push; from a feature branch with no marker check() is NEED_REVIEW and main()
-    exits 2."""
+def test_ac_723_1_t715_powershell_midword_hash_feature_push_blocked_without_marker(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 / FR-723 (revised in T716): in PowerShell, a feature push around a `{#` mid-word hash is
+    unparsable, and an unparsable git push counts as a push to main; from a feature branch with no marker check()
+    is NO_MAIN and main() exits 2. Before T716 this expected NEED_REVIEW."""
     command = T715_MIDWORD_HASH_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NEED_REVIEW
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+    assert guard_push.NO_MAIN in capsys.readouterr().err
 
 
-def test_fr_724_t715_powershell_midword_hash_feature_push_allowed_with_marker(tmp_path: Path) -> None:
-    """FR-722 / FR-724 negative (AC-724-1): the same unparsable feature push, from a feature branch with a marker
-    for HEAD, is allowed; check() returns None and main() exits 0."""
+def test_ac_723_1_t715_powershell_midword_hash_feature_push_blocked_with_marker(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-723 (revised in T716): the same unparsable feature push, from a feature branch with a marker
+    for HEAD, is still NO_MAIN (a marker never allows an unparsable push) and main() exits 2. Before T716 this was
+    allowed."""
     write_marker(tmp_path)
     command = T715_MIDWORD_HASH_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
-    assert guard(tmp_path, command, tool="PowerShell") == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["Write-Output a#b", "$v#x", "if ($true) { git status } # done",
@@ -1091,6 +1102,122 @@ def test_ac_722_1_t715_powershell_hash_non_push_allowed_without_marker(tmp_path:
     `#` inside quotes are not a push; with no marker check() returns None and main() exits 0."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
     assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T716: any PowerShell mid-word `#` is unparsable, PowerShell here-strings, an unparsable git push counts as main
+# (FR-722, FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T716_MIDWORD_HASH_TO_MAIN = [
+    "$x = 1 +#don't\n2\ngit push origin HEAD:main\n$y = 1 +#that's\n2",
+    "$y='ab'\n$x = $y.Length#don't\ngit push origin HEAD:main\n$z = $y.Length#that's",
+    "$a=@(1)\n$x = $a[0]#don't\ngit push origin HEAD:main\n$z = $a[0]#that's",
+]
+
+T716_HERESTRING_TO_MAIN = [
+    ("git commit --allow-empty -m @'\nFix: don't crash\n'@\ngit push origin HEAD:main\nWrite-Output @'\n"
+     "It's ready\n'@"),
+    ('git commit --allow-empty -m @"\nFix: say "no" to crash\n"@\ngit push origin HEAD:main\nWrite-Output @"\n'
+     'It is "ready"\n"@'),
+]
+
+T716_HERESTRING_FEATURE_PUSH = "git commit -m @'\nFix: don't crash\n'@\ngit push -u origin feat"
+T716_HERESTRING_BODY_ONLY = "git commit -m @'\nmention git push origin main here\n'@"
+T716_HERESTRING_SUBSTITUTION = 'Write-Output @"\n$(git push origin main)\n"@'
+T716_HERESTRING_UNCLOSED = "git commit -m @'\nno end\ngit push origin feat"
+
+T716_UNPARSABLE_PUSH_WITH_MARKER = [
+    ("Bash", "git push --all origin 'unclosed"),
+    ("PowerShell", "if ($true) {#x\ngit push --all origin\n}"),
+    ("Bash", "git push origin feat 'unclosed"),
+]
+
+T716_UNPARSABLE_NO_PUSH = [
+    ("PowerShell", "Write-Output a#b"),
+    ("Bash", "echo 'unclosed"),
+]
+
+
+@pytest.mark.parametrize("command", T716_MIDWORD_HASH_TO_MAIN)
+def test_ac_723_1_t716_powershell_any_midword_hash_push_to_main_blocked(tmp_path: Path, command: str,
+                                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 / FR-723: in PowerShell, any unquoted `#` inside a word (after `+`, `.Length`, `]`) makes
+    the command unparsable, so an apostrophe after it opens no quote that hides the push; the unparsable push
+    counts as main. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", T716_HERESTRING_TO_MAIN)
+def test_ac_723_1_t716_powershell_herestring_then_push_to_main_blocked(tmp_path: Path, command: str,
+                                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: a PowerShell here-string `@'`/`@"` runs to a line starting with `'@`/`"@`, so a quote
+    character in its body does not swallow the `git push origin HEAD:main` line after it. From a feature branch
+    with no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_ac_724_1_t716_powershell_herestring_then_feature_push_needs_marker(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-724-1 / FR-722 / FR-724: a feature push after a closed PowerShell here-string is parsed normally; from a
+    feature branch with no marker check() is NEED_REVIEW and main() exits 2."""
+    command = T716_HERESTRING_FEATURE_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+
+
+def test_ac_724_1_t716_powershell_herestring_then_feature_push_allowed_with_marker(tmp_path: Path) -> None:
+    """AC-724-1 / FR-722 / FR-724 negative: the same feature push after a closed here-string, from a feature
+    branch with a marker for HEAD, is allowed; check() returns None and main() exits 0."""
+    write_marker(tmp_path)
+    command = T716_HERESTRING_FEATURE_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+def test_ac_722_1_t716_powershell_herestring_body_is_data(tmp_path: Path) -> None:
+    """AC-722-1 / FR-722 negative: a PowerShell here-string body that mentions `git push origin main` is data;
+    with no marker check() returns None and main() exits 0."""
+    command = T716_HERESTRING_BODY_ONLY
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+@pytest.mark.parametrize("command", [T716_HERESTRING_SUBSTITUTION, T716_HERESTRING_UNCLOSED])
+def test_ac_723_1_t716_powershell_herestring_substitution_or_unclosed_blocked(
+        tmp_path: Path, command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 / FR-723: a `$(git push origin main)` inside an `@"` here-string body is still checked,
+    and an unclosed `@'` here-string is unparsable, so the push in it counts as main. From a feature branch with
+    no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T716_UNPARSABLE_PUSH_WITH_MARKER)
+def test_ac_723_1_t716_unparsable_push_blocked_with_marker(tmp_path: Path, tool: str, command: str,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-723: when the command can't be tokenized (unbalanced quote in Bash, mid-word `#` in
+    PowerShell), a `git ... push` in the raw text counts as a push to main (fail closed), even to a feature
+    branch; from a feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T716_UNPARSABLE_NO_PUSH)
+def test_ac_722_1_t716_unparsable_non_push_allowed(tmp_path: Path, tool: str, command: str) -> None:
+    """AC-722-1 / FR-723 negative: an unparsable command that names no push or merge stays allowed with no
+    marker; check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
 
 
 # ---------------------------------------------------------------------------------------------------------------

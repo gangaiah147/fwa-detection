@@ -39,7 +39,7 @@ _GIT_GLOBAL_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-rep
 _GIT_GLOBAL_ATTACHED = _GIT_OPTS_WITH_VALUE | {"--exec-path", "--list-cmds"}  # `--name=value` forms
 _PS_CURLY_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
                                   "\u201c": '"', "\u201d": '"', "\u201e": '"'})
-_PS_TOKEN_ENDS = "'\"{}=,)"  # PowerShell starts a new token (so a # comment) after these
+_PS_HERE_STRING = re.compile(r"@(['\"])[ \t]*\r?\n")  # @' or @" then a line break
 _PS_VERBATIM_ARG = re.compile(r'(?:[^\s"]+|"[^"]*")+')
 _ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v",
                    "e": "\x1b", "E": "\x1b", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -61,7 +61,6 @@ _PS_SCRIPT_FLAGS = {"-c", "-command", "-commandwithargs"}
 _EVALS = {"eval", "iex", "invoke-expression"}
 _POSIX_C_FLAG = re.compile(r"-[a-z]*c[a-z]*")
 _FALLBACK_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.IGNORECASE | re.DOTALL)
-_FALLBACK_MAIN = re.compile(r"\bgit\b.*\bpush\b.*\bmain\b", re.IGNORECASE | re.DOTALL)
 _FALLBACK_MERGE = re.compile(r"\bgh\b.*\bmerge", re.IGNORECASE | re.DOTALL)
 _OPERATORS = ";&|()"
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -125,6 +124,22 @@ class _Lexer:
             return
         self.words.append(word)
 
+    def _powershell_here_string(self) -> None:
+        """`@'...'@` or `@"..."@`: the body, up to a line that starts with the closing quote and @, is data."""
+        opener = _PS_HERE_STRING.match(self.text, self.i)
+        assert opener is not None
+        quote, body_start = opener.group(1), opener.end()
+        close = re.compile("^" + re.escape(quote) + "@", re.MULTILINE).search(self.text, body_start)
+        if close is None:
+            raise _Unparsable("unclosed here-string")
+        if quote == '"':  # an expandable here-string still runs its $(...) subexpressions
+            j = self.text.find("$(", body_start, close.start())
+            while j != -1:
+                self._substitution(j + 2)
+                j = self.text.find("$(", self.i, close.start())
+        self._add(self.text[body_start:close.start()].rstrip("\r\n"))
+        self.i = close.end()
+
     def _powershell_verbatim(self) -> None:
         """After `--%` PowerShell passes the rest of the line as is: split it on whitespace, double quotes group."""
         end = len(self.text)
@@ -146,8 +161,10 @@ class _Lexer:
         if ch in " \t\r":
             self._end_word()
             self.i += 1
-        elif ch == "#" and self.powershell and self.in_word and text[self.i - 1] in _PS_TOKEN_ENDS:
-            raise _Unparsable("PowerShell comment at a token boundary inside a word")
+        elif ch == "#" and self.powershell and self.in_word:  # may start a comment at a token boundary
+            raise _Unparsable("PowerShell # inside a word")
+        elif ch == "@" and self.powershell and _PS_HERE_STRING.match(text, self.i):
+            self._powershell_here_string()
         elif ch == "#" and not self.in_word:  # a comment runs to the end of the line, in both shells
             end = text.find("\n", self.i)
             self.i = len(text) if end == -1 else end
@@ -523,10 +540,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         raw = command.replace("`", "")
         if _FALLBACK_MERGE.search(raw):
             return NO_MERGE
-        if _FALLBACK_MAIN.search(raw):
+        if _FALLBACK_PUSH.search(raw):  # can't read its destination, so it counts as main (fail closed)
             return NO_MAIN
-        if _FALLBACK_PUSH.search(raw) and not _reviewed(root, head_sha):
-            return NEED_REVIEW
         return None
     needs_review = False
     for words in commands:
