@@ -14,6 +14,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T711 Fix re-review P1 findings in `guard_push.py`: `&>` and `{fd}>` redirects, matching refspec `:` and abbreviated `--all`/`--mirror`/`--branches` (FR-722, FR-723)
 - [~] T712 Fix third-review findings in `guard_push.py`: `--no-dry-run` and unknown options fail closed, glob and brace refspecs count as main, no fd prefix on `&>` (FR-722 to FR-724)
 - [~] T713 Fix fourth-review P1 findings in `guard_push.py`: git global options with a value, Bash `$'...'` and process substitution, PowerShell curly quotes and `--%` (FR-722, FR-723)
+- [~] T714 Fix fifth-review P1 findings in `guard_push.py`: `#` and `<# #>` comments, unknown git global options fail closed for any push (FR-722); section 9 wording (P2)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -22,5 +23,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-726 | T702, T705, T710, T711, T712, T713 |
+| FR-721 to FR-726 | T702, T705, T710, T711, T712, T713, T714 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |

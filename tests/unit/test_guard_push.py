@@ -900,6 +900,142 @@ def test_ac_722_1_t713_bash_non_push_allowed_without_marker(tmp_path: Path, comm
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T714: `#` line comments in both shells, PowerShell `<# ... #>` block comments, `--shallow-file` and
+# `--no-literal-pathspecs` global options, unknown global options fail closed for any push (FR-722)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T714_COMMENT_TO_MAIN = "# don't push yet\ngit push origin main\n# that's it"
+T714_COMMENT_FEATURE_PUSH = "# it's a feature push\ngit push -u origin feat\n# that's all"
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_723_1_t714_comment_lines_around_push_to_main_blocked(tmp_path: Path, tool: str,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: comment lines holding an apostrophe (`# don't push yet`) end at the newline and do not
+    open a quote, so the `git push origin main` line between them is read; from a feature branch with no marker
+    check() is NO_MAIN and main() exits 2."""
+    command = T714_COMMENT_TO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_724_t714_comment_lines_around_feature_push_need_marker(tmp_path: Path, tool: str,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-722 / FR-724 (AC-724-1): a feature push between comment lines holding apostrophes is still a push; from
+    a feature branch with no marker check() is NEED_REVIEW and main() exits 2."""
+    command = T714_COMMENT_FEATURE_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git push -u origin feat # then main later",
+                                     "# note: don't\ngit push origin feat"])
+def test_fr_723_t714_comment_text_not_read_as_refspec(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-722 / FR-723 negative: words after an unquoted `#` at the start of a word are a comment, not refspecs
+    (`# then main later` does not target main), and a comment line with an apostrophe does not swallow the next
+    line; from a feature branch with a marker check() returns None and main() exits 0."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ['git commit -m "# don\'t push to main"', "echo a#b", "git log --grep='#1'"])
+def test_ac_722_1_t714_hash_in_quotes_or_word_allowed_without_marker(tmp_path: Path, command: str,
+                                                                     tool: str) -> None:
+    """AC-722-1 / FR-722 negative: a `#` inside quotes or inside a word is data, not a comment, and the command is
+    not a push; with no marker check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_ac_723_1_t714_bash_hash_inside_word_not_a_comment(tmp_path: Path,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: in Bash, a `#` inside a word (`it#s`) does not start a comment, so the push after `;` is
+    read; from a feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    command = "echo it#s fine; git push origin main"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["<# don't #> git push origin main", "<# unclosed git push origin main"])
+def test_ac_723_1_t714_powershell_block_comment_push_to_main_blocked(tmp_path: Path, command: str,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: in PowerShell, `<# ... #>` is a block comment (its apostrophe opens no quote) and the
+    push after it is read; an unclosed `<#` is unparsable, so the raw-text fallback finds the push to main. From a
+    feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_fr_723_t714_powershell_multiline_block_comment_feature_push_allowed(tmp_path: Path) -> None:
+    """FR-722 / FR-723 negative: in PowerShell, a `<# ... #>` block comment spanning lines is skipped and the
+    feature push after it is read normally; from a feature branch with a marker check() returns None and main()
+    exits 0."""
+    write_marker(tmp_path)
+    command = "<# a\nb #>\ngit push -u origin feat"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+T714_GLOBAL_OPTION_TO_MAIN = [
+    "git --no-literal-pathspecs push --all origin",
+    "git --shallow-file x push --mirror origin",
+    "git --no-literal-pathspecs push origin :",
+    "git --bogus-opt push origin feat",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T714_GLOBAL_OPTION_TO_MAIN)
+def test_ac_723_1_t714_global_options_push_to_main_blocked(tmp_path: Path, command: str, tool: str,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: `--no-literal-pathspecs` (known flag) and `--shallow-file` (known, with a separate
+    value) do not hide `push --all`, `--mirror` or the matching refspec `:`; and a push behind an unknown global
+    option counts as a push to main even when its refspec names a feature branch. From a feature branch with a
+    marker check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_723_1_t714_known_global_flag_head_push_on_main_blocked(tmp_path: Path, tool: str,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: on branch main with a marker, `git --no-literal-pathspecs push origin HEAD` is read as a
+    push of HEAD (main); check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    command = "git --no-literal-pathspecs push origin HEAD"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool, git=FakeGit(branch=MAIN)) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git --no-literal-pathspecs status", "git --shallow-file x log"])
+@pytest.mark.parametrize("with_marker", [True, False])
+def test_ac_722_1_t714_known_global_options_non_push_allowed(tmp_path: Path, command: str, tool: str,
+                                                             with_marker: bool) -> None:
+    """AC-722-1 / FR-722 negative: known global options (`--no-literal-pathspecs`, `--shallow-file` with its value)
+    before a non-push subcommand are not a push; with or without a marker check() returns None and main()
+    exits 0."""
+    if with_marker:
+        write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 

@@ -30,9 +30,10 @@ MAX_DEPTH = 5
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Git global options before the subcommand (FR-722). Any other option makes the command suspect (fail closed).
-_GIT_OPTS_WITH_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
+_GIT_OPTS_WITH_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source",
+                        "--shallow-file"}
 _GIT_GLOBAL_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch",
-                     "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs",
+                     "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--no-literal-pathspecs", "--glob-pathspecs",
                      "--noglob-pathspecs", "--icase-pathspecs", "--exec-path", "--html-path", "--man-path",
                      "--info-path", "--version", "-v", "--help", "-h"}
 _GIT_GLOBAL_ATTACHED = _GIT_OPTS_WITH_VALUE | {"--exec-path", "--list-cmds"}  # `--name=value` forms
@@ -144,6 +145,15 @@ class _Lexer:
         if ch in " \t\r":
             self._end_word()
             self.i += 1
+        elif ch == "#" and not self.in_word:  # a comment runs to the end of the line, in both shells
+            end = text.find("\n", self.i)
+            self.i = len(text) if end == -1 else end
+        elif ch == "<" and self.powershell and text.startswith("<#", self.i):  # PowerShell block comment
+            end = text.find("#>", self.i + 2)
+            if end == -1:
+                raise _Unparsable("unclosed <#")
+            self._end_word()
+            self.i = end + 2
         elif ch == "\n":
             self._end_command()
             self.i += 1
@@ -411,10 +421,9 @@ def _git_subcommand(words: list[str]) -> tuple[str | None, list[str], bool]:
 
 def _suspect_verdict(words: list[str], sub: str | None) -> str | None:
     """'main', 'push' or None for a git command the guard can't read exactly (FR-722, fail closed)."""
-    lowered = [w.lower() for w in words]
-    if not ("$" in (sub or "") or any("push" in w for w in lowered)):
-        return None
-    return "main" if any("main" in w for w in lowered) else "push"
+    if "$" in (sub or "") or any("push" in w.lower() for w in words):
+        return "main"  # the guard can't read this push's options and destinations, so it counts as main
+    return None
 
 
 def _gh_blocked(words: list[str]) -> bool:
