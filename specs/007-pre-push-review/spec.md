@@ -102,5 +102,6 @@ All of this is developer tooling. The FWA Detection Agent in `src/` is unchanged
 ## 9. Out of scope and limits (POC)
 - The guard checks HEAD's marker. `git push origin other-branch` from a different HEAD is checked against HEAD, not that branch.
 - A determined user can bypass both hooks (`--no-verify`, or editing settings). The PR reviews (004, 005) remain the gate of record.
+- The push guard models the Bash and PowerShell forms that people and agents normally write (quoting, heredocs, substitutions, redirections, wrappers, `-c`/`-Command` scripts, git and push options) and fails closed on what it does not recognise. It does not evaluate commands built at run time or deliberately obfuscated (variables or expressions that compute a branch name, git aliases or push config set beforehand, a script piped into a shell). Those are tracked as P2. GitHub branch protection on `main` (require a pull request, no force pushes) is the control of record for pushes to main and should be turned on by a person.
 - The local review sends the diff to the LLM in `ci_review` (Groq), as CI does. Each developer uses their own `GROQ_API_KEY` from their shell. The repo holds synthetic data only.
 - Blocking mutating `kubectl` (003 T309) is not covered here.
