@@ -10,6 +10,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T706 Copilot instructions and claude-mem docs and settings (FR-731, FR-732, FR-741, FR-742)
 - [~] T707 architecture.md, CLAUDE.md, quickstart
 - [ ] T708 A person runs `bash tools/install_hooks.sh` and `/plugin install claude-mem@thedotmack` on their machine
+- [~] T710 Fix /review-push P1 findings in `guard_push.py`: redirections read as refspecs, `heads/main` not resolved to main (FR-722, FR-723)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -18,5 +19,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-726 | T702, T705 |
+| FR-721 to FR-726 | T702, T705, T710 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |

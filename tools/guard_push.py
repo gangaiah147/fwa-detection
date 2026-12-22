@@ -75,6 +75,7 @@ class _Lexer:
         self.heredocs: list[tuple[str, bool]] = []
         self.expect_heredoc = False
         self.heredoc_strip_tabs = False
+        self.expect_redirect_target = False  # the word after > or < is a file or fd, not an argument
 
     def run(self) -> tuple[list[list[str]], list[str]]:
         while self.i < len(self.text):
@@ -91,6 +92,9 @@ class _Lexer:
             return
         word = "".join(self.word)
         self.word, self.in_word = [], False
+        if self.expect_redirect_target:
+            self.expect_redirect_target = False
+            return
         if self.expect_heredoc:  # the word after << is the delimiter, not a command word
             self.expect_heredoc = False
             self.heredocs.append((word, self.heredoc_strip_tabs))
@@ -99,6 +103,7 @@ class _Lexer:
 
     def _end_command(self) -> None:
         self._end_word()
+        self.expect_redirect_target = False  # a redirect with no target never swallows the next command
         if self.words:
             self.commands.append(self.words)
         self.words = []
@@ -141,16 +146,29 @@ class _Lexer:
                 self.i += 1
             self.expect_heredoc = True
         elif ch in "<>":
-            self._end_word()
-            self.i += 1
-            if self.i < len(text) and text[self.i] == "&":  # 2>&1
-                self.i += 1
+            self._redirection()
         elif ch in _OPERATORS:
             self._end_command()
             self.i += 1
         else:
             self._add(ch)
             self.i += 1
+
+    def _redirection(self) -> None:
+        """Drop a redirection (`2>&1`, `> log`, `>> log`, `<<< text`, PowerShell `*>&1`): never command words."""
+        if self.in_word and self._is_fd("".join(self.word)):
+            self.word, self.in_word = [], False  # `2` in `2>`: an fd, not an argument
+        else:
+            self._end_word()
+        text = self.text
+        while self.i < len(text) and text[self.i] in "<>":
+            self.i += 1
+        if self.i < len(text) and text[self.i] in "&|":  # >&1, >|
+            self.i += 1
+        self.expect_redirect_target = True
+
+    def _is_fd(self, word: str) -> bool:
+        return word.isdigit() or (self.powershell and word == "*")
 
     def _double_quoted(self) -> None:
         text, j, out = self.text, self.i + 1, []
@@ -323,7 +341,10 @@ def _destination(spec: str, current_branch: str | None) -> str | None:
         dst = current_branch or ""
     if "$" in dst:  # a variable could name main; the guard doesn't expand it
         return MAIN
-    return dst.removeprefix("refs/heads/") or None
+    dst = dst.removeprefix("refs/heads/").removeprefix("heads/")  # git expands heads/main to refs/heads/main
+    if dst.split("/")[-1] == MAIN:  # fail closed: any destination ending in main counts as main
+        return MAIN
+    return dst or None
 
 
 def _push_verdict(args: list[str], current_branch: str | None) -> str | None:

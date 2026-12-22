@@ -484,6 +484,94 @@ def test_fr_722_main_passes_powershell_tool_name(tmp_path: Path, capsys: pytest.
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T710: redirections are not refspecs (FR-722), heads/ prefix and last-segment main (FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+REDIRECT_ON_MAIN = ["git push 2>&1", "git push origin 2>&1", "git push origin > log.txt",
+                    "git push origin >> log.txt", "git push origin 2> err.txt"]
+
+REDIRECT_ON_MAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in REDIRECT_ON_MAIN]
+                          + [("PowerShell", "git push origin *>&1")])
+
+
+@pytest.mark.parametrize(("tool", "command"), REDIRECT_ON_MAIN_CASES)
+def test_ac_723_1_redirect_on_main_check_blocks_with_marker(tmp_path: Path, tool: str, command: str) -> None:
+    """AC-723-1 / FR-722: on main, a redirection (`2>&1`, `> log.txt`, `>> log.txt`, `2> err.txt`, PowerShell
+    `*>&1`) is not a refspec, so the push resolves to the current branch and check() returns NO_MAIN even when
+    HEAD has an allow_push marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell=tool) == guard_push.NO_MAIN
+
+
+@pytest.mark.parametrize(("tool", "command"), REDIRECT_ON_MAIN_CASES)
+def test_ac_723_1_redirect_on_main_guard_exits_2_with_marker(tmp_path: Path, tool: str, command: str,
+                                                             capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: through main(), the same redirected pushes on main exit 2 with the NO_MAIN reason on
+    stderr, with a marker."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, command, tool=tool, git=FakeGit(branch=MAIN)) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), REDIRECT_ON_MAIN_CASES)
+def test_ac_723_1_redirect_on_main_check_blocks_without_marker(tmp_path: Path, tool: str, command: str) -> None:
+    """AC-723-1 / FR-722: without a marker the redirected push on main is also NO_MAIN (main wins over review)."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell=tool) == guard_push.NO_MAIN
+
+
+REDIRECT_FEATURE_PUSHES = ["git push origin feat 2>&1", "git push -u origin feat > log.txt"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", REDIRECT_FEATURE_PUSHES)
+def test_fr_722_redirect_feature_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-722 / FR-724 negative: a redirection does not over-block; a feature push with `2>&1` or `> log.txt`
+    is NEED_REVIEW without a marker and allowed with one."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool=tool) == 2
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_722_spaced_fd_is_a_refspec_word(tmp_path: Path, tool: str) -> None:
+    """FR-722 edge: in `git push origin 2 > x` the `2` is not attached to `>`, so it is a refspec named 2 (not
+    main); only `> x` is dropped. On a feature branch with a marker it is allowed."""
+    write_marker(tmp_path)
+    assert guard_push.check("git push origin 2 > x", HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, "git push origin 2 > x", tool=tool) == 0
+
+
+HEADS_PREFIX_TO_MAIN = ["git push origin HEAD:heads/main", "git push origin heads/main",
+                        "git push origin +HEAD:refs/heads/main", "git push origin HEAD:refs/heads/heads/main",
+                        "git push origin feature/main", "git push origin HEAD:feature/main"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", HEADS_PREFIX_TO_MAIN)
+def test_ac_723_1_heads_prefix_to_main_blocked_with_marker(tmp_path: Path, command: str, tool: str,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-723: from a feature branch with a marker, a destination with `heads/` or `refs/heads/`
+    removed, or whose last path segment is `main`, counts as main: check() returns NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git push origin feat/main-fix", "git push origin maintenance",
+                                     "git push origin heads/feat", "git push origin HEAD:refs/heads/main-backup"])
+def test_fr_723_last_segment_not_main_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-723 negative: a destination whose last path segment only contains `main` (or a heads/ feature branch)
+    is not main; with a marker it is allowed."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 
