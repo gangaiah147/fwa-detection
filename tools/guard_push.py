@@ -30,7 +30,14 @@ MAX_DEPTH = 5
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _GIT_OPTS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
-_PUSH_OPTS_WITH_VALUE = {"--repo", "--receive-pack", "--exec", "-o", "--push-option"}
+_PUSH_OPTS_WITH_VALUE = {"--repo", "--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"}
+# Every other `git push` option the guard knows; `--no-<flag>` is accepted too. Anything else, including an
+# abbreviation git would accept and `--all`/`--mirror`/`--branches`, counts as main (FR-723, fail closed).
+_PUSH_FLAGS = {"--delete", "--tags", "--follow-tags", "--signed", "--atomic", "--porcelain", "--prune", "--force",
+               "--force-with-lease", "--force-if-includes", "--verify", "--set-upstream", "--thin", "--quiet",
+               "--verbose", "--progress", "--ipv4", "--ipv6"}
+_PUSH_SHORT_FLAGS = set("46qvfudn")
+_REFSPEC_PATTERN_CHARS = "*?[{"
 _GH_OPTS_WITH_VALUE = {"-r", "--repo", "--hostname"}
 _WRAPPERS = {"command", "exec", "nohup", "time", "sudo", "xargs", "builtin", "nice", "stdbuf", "timeout"}
 _WRAPPER_OPTS_WITH_VALUE = {"-u", "-C", "-S", "-n", "-k", "-s", "-g"}
@@ -45,7 +52,6 @@ _FALLBACK_MAIN = re.compile(r"\bgit\b.*\bpush\b.*\bmain\b", re.IGNORECASE | re.D
 _FALLBACK_MERGE = re.compile(r"\bgh\b.*\bmerge", re.IGNORECASE | re.DOTALL)
 _OPERATORS = ";&|()"
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
-_PUSHES_MAIN_OPTS = ("--all", "--mirror", "--branches")
 
 GitRunner = Callable[[list[str]], str]
 
@@ -151,7 +157,7 @@ class _Lexer:
             self._redirection()
         elif ch == "&" and not self.powershell and text.startswith("&>", self.i):  # Bash &> and &>>
             self.i += 1
-            self._redirection()
+            self._redirection(allow_fd=False)  # &> takes no fd: `2&>x` keeps `2` as an argument
         elif ch in _OPERATORS:
             self._end_command()
             self.i += 1
@@ -159,9 +165,9 @@ class _Lexer:
             self._add(ch)
             self.i += 1
 
-    def _redirection(self) -> None:
+    def _redirection(self, allow_fd: bool = True) -> None:
         """Drop a redirection (`2>&1`, `> log`, `>> log`, `<<< text`, PowerShell `*>&1`): never command words."""
-        if self.in_word and self._is_fd("".join(self.word)):
+        if allow_fd and self.in_word and self._is_fd("".join(self.word)):
             self.word, self.in_word = [], False  # `2` in `2>`: an fd, not an argument
         else:
             self._end_word()
@@ -343,6 +349,8 @@ def _gh_blocked(words: list[str]) -> bool:
 
 def _destination(spec: str, current_branch: str | None) -> str | None:
     spec = spec.lstrip("+")
+    if any(c in spec for c in _REFSPEC_PATTERN_CHARS):  # a glob or brace pattern can match main
+        return MAIN
     if spec == ":":  # matching refspec: pushes every branch both sides have, main included
         return MAIN
     dst = spec.split(":")[-1] if ":" in spec else spec
@@ -356,27 +364,42 @@ def _destination(spec: str, current_branch: str | None) -> str | None:
     return dst or None
 
 
-def _pushes_main_option(arg: str) -> bool:
-    """`--all`, `--mirror`, `--branches` or a prefix of one (git accepts unique prefixes, such as `--mirro`)."""
-    return len(arg) > 2 and arg.startswith("--") and any(opt.startswith(arg) for opt in _PUSHES_MAIN_OPTS)
+def _known_push_option(arg: str) -> bool:
+    """A `git push` option the guard understands and that can't push main."""
+    if arg.startswith("--"):
+        name = arg.split("=", 1)[0]
+        return name in _PUSH_FLAGS or (name.startswith("--no-") and "--" + name[5:] in _PUSH_FLAGS)
+    letters = arg[1:]
+    return bool(letters) and all(c in _PUSH_SHORT_FLAGS for c in letters)
 
 
 def _push_verdict(args: list[str], current_branch: str | None) -> str | None:
-    """'main', 'push' or None (dry run or help) for the arguments of `git push`."""
+    """'main', 'push' or None (dry run or help) for the arguments of `git push`, read in full (FR-723, FR-724)."""
+    if args[:1] in (["--help"], ["-h"]):
+        return None
     positional: list[str] = []
+    dry_run = False
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--dry-run", "-n", "--help", "-h"):
-            return None
-        if _pushes_main_option(arg):
-            return "main"
-        if arg in _PUSH_OPTS_WITH_VALUE:
-            i += 2
-            continue
-        if not arg.startswith("-"):
-            positional.append(arg)
         i += 1
+        if arg == "--":
+            positional.extend(args[i:])
+            break
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+        elif arg in ("--dry-run", "-n"):
+            dry_run = True
+        elif arg == "--no-dry-run":
+            dry_run = False
+        elif arg.split("=", 1)[0] in _PUSH_OPTS_WITH_VALUE:
+            i += 0 if "=" in arg else 1
+        elif _known_push_option(arg):
+            dry_run = dry_run or (not arg.startswith("--") and "n" in arg)
+        else:
+            return "main"  # --all, --mirror, --branches, an abbreviation or an unknown option: fail closed
+    if dry_run:
+        return None
     refspecs = positional[1:]
     destinations = [_destination(s, current_branch) for s in refspecs] or [current_branch]
     return "main" if MAIN in destinations else "push"

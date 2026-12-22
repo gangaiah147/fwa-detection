@@ -664,6 +664,132 @@ def test_ac_723_1_t711_redirect_edge_forms_still_reach_main(tmp_path: Path, comm
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T712: --no-dry-run and unknown options fail closed, glob and brace refspecs count as main (FR-723, FR-724), no
+# fd prefix on Bash `&>` (FR-722)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T712_TO_MAIN = [
+    "git push -n --no-dry-run origin main",
+    "git push --dry-run --no-dry-run origin main",
+    "git push --push-o --dry-run origin main",
+    "git push --no-d origin feat",
+    'git push origin "refs/heads/*"',
+    'git push origin "+refs/heads/*:refs/heads/*"',
+    'git push origin "refs/heads/m*"',
+    'git push origin "feat:ma?n"',
+    'git push origin "feat:[m]ain"',
+    "git push -x origin feat",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T712_TO_MAIN)
+def test_ac_723_1_t712_unknown_option_glob_and_no_dry_run_blocked(tmp_path: Path, command: str, tool: str,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-723 / FR-724: from a feature branch with a marker, a later `--no-dry-run` cancels the dry
+    run, an unknown or abbreviated long option (`--push-o`, `--no-d`) or an unknown short option (`-x`) counts as
+    main, and a refspec holding `*`, `?` or `[` counts as main: check() returns NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_723_1_t712_no_dry_run_blocked_without_marker(tmp_path: Path, tool: str,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-724: `git push -n --no-dry-run origin main` is not a dry run; with no marker it is NO_MAIN
+    (main wins over review) and main() exits 2."""
+    command = "git push -n --no-dry-run origin main"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+BASH_T712_TO_MAIN = [
+    "git push origin {main,feat}",
+    "git push origin feat:{main,x}",
+    "git push 2&>/dev/null main",
+]
+
+
+@pytest.mark.parametrize("command", BASH_T712_TO_MAIN)
+def test_ac_723_1_t712_bash_brace_and_amp_redirect_blocked(tmp_path: Path, command: str,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 / FR-723: in Bash, a refspec holding `{` counts as main, and in `git push 2&>/dev/null
+    main` the `2` is an argument (the remote) because `&>` takes no fd prefix, so `main` is the refspec. From a
+    feature branch with a marker: NO_MAIN via check() and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+T712_DRY_RUN_OR_HELP = [
+    "git push --no-dry-run --dry-run origin main",
+    "git push -n origin main",
+    "git push --dry-run origin main",
+    "git push origin main --dry-run",
+    "git push --help",
+    "git push -h",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T712_DRY_RUN_OR_HELP)
+def test_fr_724_t712_last_dry_run_flag_wins_allowed(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-724 negative (AC-722-1): when the last of `--dry-run`, `-n`, `--no-dry-run` is `--dry-run` or `-n` (in
+    any position) and no option counts as main, or `--help`/`-h` is the first argument, the push is allowed with
+    no marker, even toward main."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+T712_KNOWN_OPTION_PUSHES = [
+    "git push -u origin feat",
+    "git push --set-upstream origin feat",
+    "git push --force-with-lease origin feat",
+    "git push --force-with-lease=feat:abc origin feat",
+    "git push -f origin feat",
+    "git push --atomic origin feat",
+    "git push --tags origin feat",
+    "git push --follow-tags origin feat",
+    "git push --no-verify origin feat",
+    "git push -q origin feat",
+    "git push -uf origin feat",
+    "git push -o ci.skip origin feat",
+    "git push --push-option=ci.skip origin feat",
+    "git push --push-option ci.skip origin feat",
+    "git push --repo=origin feat",
+    "git push --porcelain origin feat",
+    "git push --recurse-submodules=check origin feat",
+    "git push --signed=if-asked origin feat",
+    "git push --no-thin origin feat",
+    "git push --progress origin feat",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T712_KNOWN_OPTION_PUSHES)
+def test_fr_723_t712_known_options_not_over_blocked(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-723 negative: exactly known long options (with or without `=value`), and short clusters made only of
+    `4 6 q v f u d n` (plus `-o` with its value), do not count as main; from a feature branch with a marker
+    check() returns None and main() exits 0."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git push -u origin feat", "git push --force-with-lease origin feat"])
+def test_fr_724_t712_known_option_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-724 / AC-724-1: the same known-option feature pushes with no marker are NEED_REVIEW and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 
