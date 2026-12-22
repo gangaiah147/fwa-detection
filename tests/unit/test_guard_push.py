@@ -790,6 +790,116 @@ def test_fr_724_t712_known_option_push_needs_marker(tmp_path: Path, command: str
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T713: git global options with a value, unknown global options and `$` subcommands fail closed, Bash `$'...'`,
+# `$"..."` and process substitution, PowerShell curly quotes and `--%` (FR-722, FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T713_BOTH_TO_MAIN = [
+    "git --config-env core.pager=HOME push origin main",
+    "git --attr-source HEAD push origin main",
+    "git --bogus-opt push origin main",
+]
+
+T713_BASH_TO_MAIN = [
+    "git $'push' origin main",
+    "git push $'--all' origin",
+    'git $"push" origin main',
+    "git $'pu\\x73h' origin main",
+    "git push --repo <(true) origin main",
+    "git push origin main >(cat)",
+    "git $x origin main",
+]
+
+T713_POWERSHELL_TO_MAIN = [
+    "git \u2018push\u2019 origin main",
+    "git push origin \u2018main\u2019",
+    "git push origin \u201cmain\u201d",
+    "git --% push --repo=' --all --repo=' origin",
+    "git --% push origin main",
+]
+
+T713_TO_MAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T713_BOTH_TO_MAIN]
+                      + [("Bash", c) for c in T713_BASH_TO_MAIN]
+                      + [("PowerShell", c) for c in T713_POWERSHELL_TO_MAIN])
+
+
+@pytest.mark.parametrize(("tool", "command"), T713_TO_MAIN_CASES)
+def test_ac_723_1_t713_push_to_main_blocked_with_marker(tmp_path: Path, tool: str, command: str,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: from a feature branch with a marker, a push to main hidden behind a git global option
+    with a separate value (`--config-env`, `--attr-source`), an unknown global option, a `$` subcommand word, Bash
+    `$'...'`/`$"..."` quoting (ANSI-C escapes decoded), Bash process substitution, PowerShell curly quotes or
+    PowerShell `--%` is NO_MAIN via check() and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_fr_724_t713_bash_ansi_c_feature_push_needs_marker(tmp_path: Path,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-722 / FR-724 (AC-724-1): in Bash, `git $'push' origin feat` is a git push; with no marker it is
+    NEED_REVIEW and main() exits 2."""
+    command = "git $'push' origin feat"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+
+
+def test_ac_723_1_t713_bash_process_substitution_text_checked(tmp_path: Path,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: the text inside Bash `<(...)` is checked on its own, like `$(...)`; `cat <(git push
+    origin main)` with no marker is NO_MAIN and main() exits 2."""
+    command = "cat <(git push origin main)"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+T713_BOTH_FEATURE_PUSHES = [
+    "git --config-env core.pager=HOME push origin feat",
+    "git -c user.name=x push origin feat",
+    "git --no-pager push origin feat",
+    "git -C . push origin feat",
+]
+
+T713_FEATURE_PUSH_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T713_BOTH_FEATURE_PUSHES]
+                           + [("Bash", "git push origin $'feat'"),
+                              ("PowerShell", "git push origin \u2018feat\u2019"),
+                              ("PowerShell", "git --% push origin feat")])
+
+
+@pytest.mark.parametrize(("tool", "command"), T713_FEATURE_PUSH_CASES)
+def test_fr_723_t713_feature_push_not_over_blocked(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-722 / FR-723 negative: known git global options (with their separate value), Bash `$'...'` and
+    PowerShell curly quotes around a feature branch, and PowerShell `--%` before a feature push do not count as
+    main; from a feature branch with a marker check() returns None and main() exits 0."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+T713_BASH_NO_PUSH = [
+    "diff <(git log -1) <(git log -2)",
+    "git --no-pager log",
+    "git --bogus-opt status",
+    "echo $'it\\'s main push'",
+    "git commit -m $'push to main\\n'",
+]
+
+
+@pytest.mark.parametrize("command", T713_BASH_NO_PUSH)
+def test_ac_722_1_t713_bash_non_push_allowed_without_marker(tmp_path: Path, command: str) -> None:
+    """AC-722-1 / FR-722 negative: in Bash, process substitutions with no push, a known global option before a
+    non-push subcommand, an unknown global option with no word containing `push`, a `$'...'` string (with an
+    escaped quote) passed to a non-git command, and a `$'...'` commit message under a known subcommand are
+    allowed with no marker: check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+    assert guard(tmp_path, command, tool="Bash") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 

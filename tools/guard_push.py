@@ -29,7 +29,18 @@ SHELL_TOOLS = ("Bash", "PowerShell")
 MAX_DEPTH = 5
 
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_GIT_OPTS_WITH_VALUE = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+# Git global options before the subcommand (FR-722). Any other option makes the command suspect (fail closed).
+_GIT_OPTS_WITH_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
+_GIT_GLOBAL_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch",
+                     "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs",
+                     "--noglob-pathspecs", "--icase-pathspecs", "--exec-path", "--html-path", "--man-path",
+                     "--info-path", "--version", "-v", "--help", "-h"}
+_GIT_GLOBAL_ATTACHED = _GIT_OPTS_WITH_VALUE | {"--exec-path", "--list-cmds"}  # `--name=value` forms
+_PS_CURLY_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+                                  "\u201c": '"', "\u201d": '"', "\u201e": '"'})
+_PS_VERBATIM_ARG = re.compile(r'(?:[^\s"]+|"[^"]*")+')
+_ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v",
+                   "e": "\x1b", "E": "\x1b", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 _PUSH_OPTS_WITH_VALUE = {"--repo", "--receive-pack", "--exec", "-o", "--push-option", "--recurse-submodules"}
 # Every other `git push` option the guard knows; `--no-<flag>` is accepted too. Anything else, including an
 # abbreviation git would accept and `--all`/`--mirror`/`--branches`, counts as main (FR-723, fail closed).
@@ -72,7 +83,7 @@ class _Lexer:
     """Split a shell command into simple commands (lists of words), the way a shell would see them."""
 
     def __init__(self, text: str, powershell: bool = False) -> None:
-        self.text = text
+        self.text = text.translate(_PS_CURLY_QUOTES) if powershell else text  # PowerShell reads curly quotes as quotes
         self.powershell = powershell  # PowerShell: backslash is literal, backtick escapes
         self.i = 0
         self.commands: list[list[str]] = []
@@ -107,7 +118,19 @@ class _Lexer:
             self.expect_heredoc = False
             self.heredocs.append((word, self.heredoc_strip_tabs))
             return
+        if self.powershell and word == "--%":
+            self._powershell_verbatim()
+            return
         self.words.append(word)
+
+    def _powershell_verbatim(self) -> None:
+        """After `--%` PowerShell passes the rest of the line as is: split it on whitespace, double quotes group."""
+        end = len(self.text)
+        for stop in ("\n", "|"):
+            found = self.text.find(stop, self.i)
+            end = found if found != -1 and found < end else end
+        self.words.extend(m.group().replace('"', "") for m in _PS_VERBATIM_ARG.finditer(self.text[self.i:end]))
+        self.i = end
 
     def _end_command(self) -> None:
         self._end_word()
@@ -133,6 +156,11 @@ class _Lexer:
             self.i = end + 1
         elif ch == '"':
             self._double_quoted()
+        elif ch == "$" and not self.powershell and text.startswith("$'", self.i):
+            self._ansi_c_quoted()
+        elif ch == "$" and not self.powershell and text.startswith('$"', self.i):  # $"..." is a double quote
+            self.i += 1
+            self._double_quoted()
         elif ch == "\\" and self.powershell:
             self._add(ch)
             self.i += 1
@@ -153,6 +181,8 @@ class _Lexer:
             if self.heredoc_strip_tabs:
                 self.i += 1
             self.expect_heredoc = True
+        elif ch in "<>" and not self.powershell and text.startswith("(", self.i + 1):  # <(...) and >(...)
+            self._add(ch + self._substitution(self.i + 2))
         elif ch in "<>":
             self._redirection()
         elif ch == "&" and not self.powershell and text.startswith("&>", self.i):  # Bash &> and &>>
@@ -182,6 +212,24 @@ class _Lexer:
         if self.powershell:
             return word.isdigit() or word == "*"
         return word.isdigit() or bool(_NAMED_FD.fullmatch(word))  # Bash {fd}>file
+
+    def _ansi_c_quoted(self) -> None:
+        """Bash `$'...'`: a single-quoted word with backslash escapes decoded."""
+        text, j, out = self.text, self.i + 2, []
+        while True:
+            if j >= len(text):
+                raise _Unparsable("unclosed $'")
+            ch = text[j]
+            if ch == "'":
+                break
+            if ch == "\\" and j + 1 < len(text):
+                decoded, j = _ansi_c_escape(text, j + 1)
+                out.append(decoded)
+            else:
+                out.append(ch)
+                j += 1
+        self._add("".join(out))
+        self.i = j + 1
 
     def _double_quoted(self) -> None:
         text, j, out = self.text, self.i + 1, []
@@ -259,6 +307,25 @@ class _Lexer:
                     break
 
 
+def _ansi_c_escape(text: str, j: int) -> tuple[str, int]:
+    """Decode the escape whose letter is at text[j]; return the character and the index after it."""
+    letter = text[j]
+    if letter in _ANSI_C_ESCAPES:
+        return _ANSI_C_ESCAPES[letter], j + 1
+    for prefix, digits, base in (("x", 2, 16), ("u", 4, 16), ("U", 8, 16)):
+        if letter == prefix:
+            m = re.match(rf"[0-9A-Fa-f]{{1,{digits}}}", text[j + 1:])
+            if m:
+                return chr(min(int(m.group(), base), 0x10FFFF)), j + 1 + len(m.group())
+            return "\\" + letter, j + 1
+    m = re.match(r"[0-7]{1,3}", text[j:])
+    if m:
+        return chr(int(m.group(), 8) & 0xFF), j + len(m.group())
+    if letter == "c" and j + 1 < len(text):
+        return chr(ord(text[j + 1]) & 0x1F), j + 2
+    return "\\" + letter, j + 1
+
+
 def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> list[list[str]]:
     """Every simple command in `command`, including those inside substitutions and `sh -c` scripts."""
     if depth > MAX_DEPTH:
@@ -325,11 +392,29 @@ def _inner_script(words: list[str], powershell: bool) -> tuple[str, bool] | None
     return None
 
 
-def _git_subcommand(words: list[str]) -> tuple[str | None, list[str]]:
-    i = 1
+def _git_subcommand(words: list[str]) -> tuple[str | None, list[str], bool]:
+    """(subcommand, its arguments, suspect). Suspect: an unknown global option, or a `$` in the subcommand."""
+    i, suspect = 1, False
     while i < len(words) and words[i].startswith("-"):
-        i += 2 if words[i] in _GIT_OPTS_WITH_VALUE or words[i] == "-C" else 1
-    return (words[i].lower(), words[i + 1:]) if i < len(words) else (None, [])
+        option = words[i]
+        if option in _GIT_OPTS_WITH_VALUE:
+            i += 2
+            continue
+        if option not in _GIT_GLOBAL_FLAGS and option.split("=", 1)[0] not in _GIT_GLOBAL_ATTACHED:
+            suspect = True
+        i += 1
+    if i >= len(words):
+        return None, [], suspect
+    sub = words[i].lower()
+    return sub, words[i + 1:], suspect or "$" in sub
+
+
+def _suspect_verdict(words: list[str], sub: str | None) -> str | None:
+    """'main', 'push' or None for a git command the guard can't read exactly (FR-722, fail closed)."""
+    lowered = [w.lower() for w in words]
+    if not ("$" in (sub or "") or any("push" in w for w in lowered)):
+        return None
+    return "main" if any("main" in w for w in lowered) else "push"
 
 
 def _gh_blocked(words: list[str]) -> bool:
@@ -436,10 +521,13 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return NO_MERGE
         if name != "git":
             continue
-        sub, args = _git_subcommand(words)
-        if sub != "push":
+        sub, args, suspect = _git_subcommand(words)
+        if suspect:
+            verdict = _suspect_verdict(words, sub)
+        elif sub == "push":
+            verdict = _push_verdict(args, current_branch)
+        else:
             continue
-        verdict = _push_verdict(args, current_branch)
         if verdict == "main":
             return NO_MAIN
         needs_review = needs_review or verdict == "push"
