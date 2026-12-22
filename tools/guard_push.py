@@ -44,6 +44,8 @@ _FALLBACK_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.IGNORECASE | re.DOTALL)
 _FALLBACK_MAIN = re.compile(r"\bgit\b.*\bpush\b.*\bmain\b", re.IGNORECASE | re.DOTALL)
 _FALLBACK_MERGE = re.compile(r"\bgh\b.*\bmerge", re.IGNORECASE | re.DOTALL)
 _OPERATORS = ";&|()"
+_NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+_PUSHES_MAIN_OPTS = ("--all", "--mirror", "--branches")
 
 GitRunner = Callable[[list[str]], str]
 
@@ -147,6 +149,9 @@ class _Lexer:
             self.expect_heredoc = True
         elif ch in "<>":
             self._redirection()
+        elif ch == "&" and not self.powershell and text.startswith("&>", self.i):  # Bash &> and &>>
+            self.i += 1
+            self._redirection()
         elif ch in _OPERATORS:
             self._end_command()
             self.i += 1
@@ -168,7 +173,9 @@ class _Lexer:
         self.expect_redirect_target = True
 
     def _is_fd(self, word: str) -> bool:
-        return word.isdigit() or (self.powershell and word == "*")
+        if self.powershell:
+            return word.isdigit() or word == "*"
+        return word.isdigit() or bool(_NAMED_FD.fullmatch(word))  # Bash {fd}>file
 
     def _double_quoted(self) -> None:
         text, j, out = self.text, self.i + 1, []
@@ -336,6 +343,8 @@ def _gh_blocked(words: list[str]) -> bool:
 
 def _destination(spec: str, current_branch: str | None) -> str | None:
     spec = spec.lstrip("+")
+    if spec == ":":  # matching refspec: pushes every branch both sides have, main included
+        return MAIN
     dst = spec.split(":")[-1] if ":" in spec else spec
     if dst in ("HEAD", "@", ""):
         dst = current_branch or ""
@@ -347,6 +356,11 @@ def _destination(spec: str, current_branch: str | None) -> str | None:
     return dst or None
 
 
+def _pushes_main_option(arg: str) -> bool:
+    """`--all`, `--mirror`, `--branches` or a prefix of one (git accepts unique prefixes, such as `--mirro`)."""
+    return len(arg) > 2 and arg.startswith("--") and any(opt.startswith(arg) for opt in _PUSHES_MAIN_OPTS)
+
+
 def _push_verdict(args: list[str], current_branch: str | None) -> str | None:
     """'main', 'push' or None (dry run or help) for the arguments of `git push`."""
     positional: list[str] = []
@@ -355,7 +369,7 @@ def _push_verdict(args: list[str], current_branch: str | None) -> str | None:
         arg = args[i]
         if arg in ("--dry-run", "-n", "--help", "-h"):
             return None
-        if arg in ("--all", "--mirror", "--branches"):
+        if _pushes_main_option(arg):
             return "main"
         if arg in _PUSH_OPTS_WITH_VALUE:
             i += 2

@@ -572,6 +572,98 @@ def test_fr_723_last_segment_not_main_allowed_with_marker(tmp_path: Path, comman
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T711: Bash `&>`, `&>>` and `{fd}>` redirects (FR-722), matching refspec and abbreviated --all/--mirror/--branches
+# (FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+BASH_AMP_REDIRECT_TO_MAIN = ["git push &>/dev/null origin main", "git push &>>log origin main"]
+
+
+@pytest.mark.parametrize("command", BASH_AMP_REDIRECT_TO_MAIN)
+def test_ac_723_1_t711_bash_amp_redirect_push_to_main_blocked(tmp_path: Path, command: str,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: from a feature branch with a marker, Bash `&>` and `&>>` and their target are dropped,
+    so `main` is still the destination: check() returns NO_MAIN and main() exits 2 with NO_MAIN on stderr."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_ac_723_1_t711_bash_named_fd_redirect_on_main_blocked(tmp_path: Path,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: on main with a marker, `git push origin {fd}>/dev/null` drops the `{fd}>` redirect, so
+    the push has no refspec and resolves to main: NO_MAIN via check() and main() exits 2."""
+    command = "git push origin {fd}>/dev/null"
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash", git=FakeGit(branch=MAIN)) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_fr_722_t711_amp_redirect_feature_push_needs_marker(tmp_path: Path) -> None:
+    """FR-722 / FR-724 negative: `git push origin feat &>/dev/null` from a feature branch does not over-block; it
+    is NEED_REVIEW without a marker and allowed with one."""
+    command = "git push origin feat &>/dev/null"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool="Bash") == 2
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+    assert guard(tmp_path, command, tool="Bash") == 0
+
+
+def test_fr_722_t711_amp_redirect_non_push_allowed(tmp_path: Path) -> None:
+    """FR-722 negative (AC-722-1): `ls &>/dev/null; git status` names no push and is allowed."""
+    write_marker(tmp_path)
+    assert guard_push.check("ls &>/dev/null; git status", HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+    assert guard(tmp_path, "ls &>/dev/null; git status", tool="Bash") == 0
+
+
+MATCHING_AND_ABBREVIATED_TO_MAIN = ["git push origin :", "git push origin +:", "git push --mirro origin",
+                                    "git push --al origin", "git push --branch origin"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", MATCHING_AND_ABBREVIATED_TO_MAIN)
+def test_ac_723_1_t711_matching_refspec_and_abbreviated_options_blocked(tmp_path: Path, command: str, tool: str,
+                                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-723: from a feature branch with a marker, the matching refspec `:` or `+:` and a unique
+    prefix of `--mirror`, `--all` or `--branches` count as main: check() returns NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+OPTION_FEATURE_PUSHES = ["git push --atomic origin feat", "git push --force-with-lease origin feat",
+                         "git push -u origin feat"]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", OPTION_FEATURE_PUSHES)
+def test_fr_723_t711_other_options_not_read_as_all(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-723 negative: options that are not a prefix of --all, --mirror or --branches (`--atomic`,
+    `--force-with-lease`, `-u`) do not over-block; from a feature branch with a marker the push is allowed."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+REDIRECT_THEN_PUSH_TO_MAIN = ["git push origin > ; git push origin main", "git push origin >\ngit push origin main",
+                              "git push origin >| x main", "git push origin <<< x main"]
+
+
+@pytest.mark.parametrize("command", REDIRECT_THEN_PUSH_TO_MAIN)
+def test_ac_723_1_t711_redirect_edge_forms_still_reach_main(tmp_path: Path, command: str) -> None:
+    """AC-723-1 / FR-722 (reviewer P3 regression): a dangling `>` before `;` or a newline does not swallow the
+    next command, and `>|` and `<<<` drop only their target word; from a feature branch with a marker each is
+    NO_MAIN."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 
