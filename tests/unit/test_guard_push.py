@@ -1036,6 +1036,64 @@ def test_ac_722_1_t714_known_global_options_non_push_allowed(tmp_path: Path, com
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# T715: PowerShell `#` at a token boundary inside a word, and `<#` mid-word, make the command unparsable, so the
+# raw-text fallback decides (FR-722)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T715_MIDWORD_HASH_TO_MAIN = [
+    "if ($true) {#don't\ngit push origin HEAD:main\n}# that's it",
+    "Write-Output 'a'#don't\ngit push origin HEAD:main\n# that's it",
+    "Write-Output \"a\"#don't\ngit push origin HEAD:main\n# that's it",
+    "Write-Output $(1)#don't\ngit push origin HEAD:main\n# that's it",
+    "$x=#don't\ngit push origin HEAD:main\n# that's it",
+    "$h=@{a=1}#don't\ngit push origin HEAD:main\n# that's it",
+    "Write-Output a<#x\ngit push origin HEAD:main\n#>b",
+]
+T715_MIDWORD_HASH_FEATURE_PUSH = "if ($true) {#don't\ngit push -u origin feat\n}# that's it"
+
+
+@pytest.mark.parametrize("command", T715_MIDWORD_HASH_TO_MAIN)
+def test_ac_723_1_t715_powershell_midword_hash_push_to_main_blocked(tmp_path: Path, command: str,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: in PowerShell, a `#` right after a quote, `{`, `}`, `=`, `(`, `)`, `;` or `,` inside a
+    word, or a `<#` inside a word, makes the command unparsable; the raw-text fallback finds `git ... push ...
+    main`. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_fr_724_t715_powershell_midword_hash_feature_push_needs_marker(tmp_path: Path,
+                                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-722 / FR-724 (AC-724-1): in PowerShell, a feature push around a `{#` mid-word hash is unparsable and the
+    raw-text fallback treats it as a push; from a feature branch with no marker check() is NEED_REVIEW and main()
+    exits 2."""
+    command = T715_MIDWORD_HASH_FEATURE_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+
+
+def test_fr_724_t715_powershell_midword_hash_feature_push_allowed_with_marker(tmp_path: Path) -> None:
+    """FR-722 / FR-724 negative (AC-724-1): the same unparsable feature push, from a feature branch with a marker
+    for HEAD, is allowed; check() returns None and main() exits 0."""
+    write_marker(tmp_path)
+    command = T715_MIDWORD_HASH_FEATURE_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+@pytest.mark.parametrize("command", ["Write-Output a#b", "$v#x", "if ($true) { git status } # done",
+                                     "Write-Output 'x' # note", "git log --grep='#1'"])
+def test_ac_722_1_t715_powershell_hash_non_push_allowed_without_marker(tmp_path: Path, command: str) -> None:
+    """AC-722-1 / FR-722 negative: in PowerShell, a `#` inside a plain word, a `#` comment after whitespace, and a
+    `#` inside quotes are not a push; with no marker check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # tools/guard_push.sh end to end (FR-725, FR-726)
 # ---------------------------------------------------------------------------------------------------------------
 

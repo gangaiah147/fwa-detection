@@ -39,6 +39,7 @@ _GIT_GLOBAL_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--bare", "--no-rep
 _GIT_GLOBAL_ATTACHED = _GIT_OPTS_WITH_VALUE | {"--exec-path", "--list-cmds"}  # `--name=value` forms
 _PS_CURLY_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
                                   "\u201c": '"', "\u201d": '"', "\u201e": '"'})
+_PS_TOKEN_ENDS = "'\"{}=,)"  # PowerShell starts a new token (so a # comment) after these
 _PS_VERBATIM_ARG = re.compile(r'(?:[^\s"]+|"[^"]*")+')
 _ANSI_C_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v",
                    "e": "\x1b", "E": "\x1b", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -145,9 +146,13 @@ class _Lexer:
         if ch in " \t\r":
             self._end_word()
             self.i += 1
+        elif ch == "#" and self.powershell and self.in_word and text[self.i - 1] in _PS_TOKEN_ENDS:
+            raise _Unparsable("PowerShell comment at a token boundary inside a word")
         elif ch == "#" and not self.in_word:  # a comment runs to the end of the line, in both shells
             end = text.find("\n", self.i)
             self.i = len(text) if end == -1 else end
+        elif ch == "<" and self.powershell and text.startswith("<#", self.i) and self.in_word:
+            raise _Unparsable("<# inside a word")  # literal in PowerShell; let the raw-text fallback decide
         elif ch == "<" and self.powershell and text.startswith("<#", self.i):  # PowerShell block comment
             end = text.find("#>", self.i + 2)
             if end == -1:
