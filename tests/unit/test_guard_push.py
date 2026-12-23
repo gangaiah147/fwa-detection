@@ -16,6 +16,11 @@ pwsh -Command is now NO_ALONE with a marker; a wrapped push to main stays NO_MAI
 as main on a dry run, `env -S` is read as a script, `git-<sub>` as `git <sub>`, decoded push words turn on strict
 mode, and -EncodedCommand and computed git commands are NO_PLAIN. Tests whose outcome changed say so.
 
+T721 (FR-727 (g), (h) rewritten, FR-728 updated): rules (g) and (h) have their own message NO_COMPUTED, so
+the T720 -EncodedCommand and PowerShell computed-git cases moved from NO_PLAIN to NO_COMPUTED; (h) no longer
+blocks ordinary commands that mention git; repo options after another option's value, --exec-path=<dir>,
+`./git` and `git.bat` are NO_ALONE; env -S inside a short cluster is read as a script.
+
 Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
 wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
 
@@ -2093,12 +2098,18 @@ T720_TO_MAIN = [
     "git p?sh origin feature",
 ]
 
-# FR-727 (f), (g): NO_PLAIN without and with a marker, through both shells.
+# FR-727 (f): NO_PLAIN without and with a marker, through both shells.
 T720_NOT_PLAIN = [
     "/usr/lib/git-core/git-send-pack origin feature:main",
     "/usr/lib/git-core/git-http-push https://x/r.git main",
     "git-send-pack origin feature",
     "git-remote-https origin x",
+]
+
+# T721 changed these on purpose: NO_PLAIN in T720, now NO_COMPUTED, because FR-727 (g) blocks pwsh or powershell
+# with -EncodedCommand or a prefix of it "in any mode", and T721 gives rules (g) and (h) their own message
+# (NO_COMPUTED: encoded text the guard can't read).
+T720_ENCODED_NOW_COMPUTED = [
     f"pwsh -EncodedCommand {T720_ENCODED}",
     f"powershell -enc {T720_ENCODED}",
     f"pwsh -e {T720_ENCODED}",
@@ -2116,15 +2127,20 @@ T720_BASH_NOT_PLAIN = [
     "git $'pu\\x73h' origin feature",
 ]
 
-# PowerShell-only NO_PLAIN: computed git commands (FR-727 (h)).
-T720_POWERSHELL_NOT_PLAIN = [
+# T721 changed these on purpose: NO_PLAIN in T720, now NO_COMPUTED. FR-727 (h): "in a command that is not plain,
+# these are blocked in any mode, with their own message (a computed git command): a `git` command with no
+# subcommand word ... (PowerShell `git ("pu"+"sh")`); ... an alias or function definer ... with a `git` token
+# (`Set-Alias p git`)".
+T720_POWERSHELL_NOW_COMPUTED = [
     'git ("pu"+"sh") origin main',
     "Set-Alias p git; p ('pu'+'sh') origin main",
 ]
 
 T720_NOT_PLAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T720_NOT_PLAIN]
-                        + [("Bash", c) for c in T720_BASH_NOT_PLAIN]
-                        + [("PowerShell", c) for c in T720_POWERSHELL_NOT_PLAIN])
+                        + [("Bash", c) for c in T720_BASH_NOT_PLAIN])
+
+T720_NOW_COMPUTED_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T720_ENCODED_NOW_COMPUTED]
+                           + [("PowerShell", c) for c in T720_POWERSHELL_NOW_COMPUTED])
 
 # Not a real push or merge: allowed with no marker through both shells.
 T720_ALLOWED_NO_MARKER = [
@@ -2217,16 +2233,31 @@ def test_fr_723_t720_env_split_string_after_option_with_value_is_main(tmp_path: 
 @pytest.mark.parametrize(("tool", "command"), T720_NOT_PLAIN_CASES)
 def test_ac_727_1_t720_not_plain_blocked(tmp_path: Path, tool: str, command: str,
                                          capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-727-1 (updated in T720) / FR-727 (f), (g), (h): `git-send-pack`/`git-http-push` paths and `git-remote-*`,
-    pwsh/powershell -EncodedCommand (and -enc, -e, -ec, /enc), Bash `"$(git --exec-path)/git-push"`, `alias p=git`
-    then `p $'pu\\x73h' origin main`, `git $'pu\\x73h' ...` (a decoded push word), and PowerShell `git ("pu"+"sh")`
-    and `Set-Alias p git; p ('pu'+'sh') ...` are NO_PLAIN without and with a marker; main() exits 2 with NO_PLAIN on
-    stderr."""
+    """AC-727-1 (updated in T720 and T721) / FR-727 (c), (f): `git-send-pack`/`git-http-push` paths and
+    `git-remote-*`, Bash `"$(git --exec-path)/git-push"`, `alias p=git` then `p $'pu\\x73h' origin main`, and
+    `git $'pu\\x73h' ...` (a decoded push word) are NO_PLAIN without and with a marker; main() exits 2 with NO_PLAIN
+    on stderr. The -EncodedCommand and PowerShell computed-git cases moved to test_fr_727_t721_t720_cases_now_computed
+    (T721)."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool=tool) == 2
     assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T720_NOW_COMPUTED_CASES)
+def test_fr_727_t721_t720_cases_now_computed(tmp_path: Path, tool: str, command: str,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (g), (h) (updated in T721) / AC-727-1: these T720 cases were NO_PLAIN. T721 gives (g) and (h) their
+    own message, so pwsh/powershell -EncodedCommand (and -enc, -e, -ec, /enc, -ENC), PowerShell
+    `git ("pu"+"sh") origin main` (no subcommand word) and `Set-Alias p git; p ('pu'+'sh') origin main` (an alias
+    definer with a git token) are NO_COMPUTED without and with a marker; main() exits 2 with NO_COMPUTED on
+    stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_COMPUTED in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
@@ -2270,3 +2301,225 @@ def test_fr_727_t720_guard_sh_exits_2_for_env_split_string_to_main(tmp_path: Pat
     done = run_guard_sh(tmp_path, hook_json("env -S 'git push origin main'", cwd=tmp_path))
     assert done.returncode == 2, done.stderr
     assert guard_push.NO_MAIN in done.stderr
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T721: repo options after another global option's value, first word git, git.exe or an absolute path (FR-728);
+# env -S in a short cluster, --EncodedCommand dash forms (g), git @(...) and glob command names (h), and rule (h)
+# narrowed to alias definers with its own message NO_COMPUTED (FR-727)
+# ---------------------------------------------------------------------------------------------------------------
+
+# FR-728: "the push shall not use the git options -C, --git-dir, --work-tree or --exec-path=<dir>, wherever they
+# appear among the global options (the separate values of other global options such as --namespace x are
+# skipped)". NO_ALONE without and with a marker, through both shells.
+T721_REPO_OPTION_AFTER_VALUE = [
+    "git --namespace x -C ../other push origin HEAD",
+    "git --namespace x -C ../other push",
+    "git --attr-source HEAD --work-tree ../other push origin feature",
+    "git --shallow-file x --git-dir ../other/.git push origin feature",
+    "git --exec-path=/tmp/x push origin feature",
+]
+
+# FR-728: the first word may be "an absolute path whose last part is git or git.exe (not ./git or git.bat)".
+T721_FIRST_WORD_NOT_ALONE = [
+    "./git push origin feature",
+    "git.bat push origin feature",
+]
+
+# FR-727: "reads env -S s ... (the values of env's -u, -C ... before it are skipped, and S inside a short cluster
+# such as -vS, -iS or -0S is read the same way)". The script is a push naming main, so NO_MAIN (FR-723: a push the
+# guard reads as main is blocked even with a marker).
+T721_ENV_CLUSTER_TO_MAIN = [
+    "S=s env -vS 'git pu${S}h origin main'",
+    "env -u X -vS 'git pu${S}h origin main'",
+    "env -0S 'git push origin main'",
+    "env -iS 'git push origin main'",
+    "env -iu X -S 'git push origin main'",
+]
+
+# FR-727 (g): "-EncodedCommand, any prefix of it such as -e or -enc, or -ec is blocked in any mode, whether the
+# flag starts with /, -, --, or an en, em or horizontal-bar dash". \u2013 en dash, \u2014 em dash, \u2015 bar.
+T721_ENCODED_DASH_FORMS = [
+    f"pwsh --EncodedCommand {T720_ENCODED}",
+    f"pwsh --e {T720_ENCODED}",
+    f"pwsh \u2013EncodedCommand {T720_ENCODED}",
+    f"pwsh \u2014enc {T720_ENCODED}",
+    f"pwsh \u2015enc {T720_ENCODED}",
+    f"pwsh -enc {T720_ENCODED}",
+    f"powershell /e {T720_ENCODED}",
+]
+
+# FR-727 (h): computed git commands in a command that is not plain, NO_COMPUTED in any mode.
+T721_POWERSHELL_COMPUTED = [
+    'git @("pu"+"sh") origin main',  # a subcommand that is not a literal name
+    "git -P @('pu'+'sh') origin main",  # same, after a global flag
+    'git ("pu"+"sh") origin main',  # no subcommand word
+    "Set-Alias p git; p ('pu'+'sh') origin main",  # an alias definer with a git token
+]
+T721_BASH_COMPUTED = [
+    "/usr/lib/git-core/gi?-push origin main",  # a command name with a glob character
+]
+
+# FR-727 (h) narrowed in T721: an ordinary command that mentions git, and is not an alias or function definer and
+# has no unread script word, is not blocked. Allowed with no marker, through both shells.
+T721_MENTIONS_GIT_ALLOWED = [
+    "grep -rn git tools/*.py",
+    "ls ~/.config/git",
+    'echo "$(git --version)"',
+    "echo $(git rev-parse HEAD)",
+    "git log --oneline -5",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T721_REPO_OPTION_AFTER_VALUE)
+def test_fr_728_t721_repo_option_after_value_not_alone(tmp_path: Path, command: str, tool: str,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-728 (updated in T721) / AC-728-1: -C, --work-tree or --git-dir after another global option and its
+    separate value (--namespace x, --attr-source HEAD, --shallow-file x), and --exec-path=<dir>, are NO_ALONE
+    without and with a marker; main() exits 2 with NO_ALONE on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_ALONE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_728_t721_namespace_value_skipped_push_allowed(tmp_path: Path, tool: str) -> None:
+    """FR-728 negative: `git --namespace x push origin feature` has no repo option (the value x of --namespace is
+    skipped), so it is NEED_REVIEW without a marker and allowed with one."""
+    command = "git --namespace x push origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "/usr/bin/git push origin feature"),
+    ("PowerShell", "/usr/bin/git push origin feature"),
+    ("PowerShell", "git.exe push origin feature"),
+    ("Bash", "git.exe push origin feature"),
+    ("PowerShell", "C:/Git/cmd/git.exe push origin feature"),
+])
+def test_fr_728_t721_first_word_git_exe_or_absolute_path_allowed(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-728 (updated in T721) positive: a first word that is git.exe or an absolute path whose last part is git or
+    git.exe is a lone push: NEED_REVIEW without a marker, allowed with one."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T721_FIRST_WORD_NOT_ALONE)
+def test_fr_728_t721_relative_git_or_git_bat_not_alone(tmp_path: Path, command: str, tool: str,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-728 (updated in T721): `./git` (not an absolute path) and `git.bat` (not git or git.exe) as the first word
+    are NO_ALONE without and with a marker; main() exits 2 with NO_ALONE on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_ALONE in capsys.readouterr().err
+
+
+def test_fr_728_t721_powershell_quoted_path_with_space_blocked(tmp_path: Path) -> None:
+    """FR-727 (e) / FR-727 (h) last sentence / FR-728: PowerShell `& 'C:/Program Files/Git/cmd/git.exe' push origin
+    feature`. `&` is a separate operator, so the lexed command word is `C:/Program Files/Git/cmd/git.exe`, an
+    absolute path to git.exe, but it holds whitespace. FR-727 says a command word that still holds whitespace is a
+    script the guard did not read, so the guard does not take it as git; in strict mode rule (e) then sees a
+    non-git command with a push token and blocks it as NO_PLAIN, even with a marker. Accepted over-block (fails
+    closed): run git from PATH, or an absolute path with no space."""
+    command = "& 'C:/Program Files/Git/cmd/git.exe' push origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T721_ENV_CLUSTER_TO_MAIN)
+def test_fr_727_t721_env_split_string_in_short_cluster_is_main(tmp_path: Path, command: str, tool: str,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (updated in T721): `S` inside an env short cluster (-vS, -0S, -iS) and after -u X or -iu X is read as
+    env -S, so the script `git push origin main` (or `git pu${S}h ...`) is a push to main: NO_MAIN without a
+    marker; main() exits 2 with NO_MAIN on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T721_ENCODED_DASH_FORMS)
+def test_fr_727_t721_encoded_command_dash_forms_computed(tmp_path: Path, command: str, tool: str,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (g) (updated in T721): pwsh/powershell with --EncodedCommand, --e, an en, em or horizontal-bar dash
+    before EncodedCommand or enc, -enc, or /e is NO_COMPUTED without and with a marker; main() exits 2 with
+    NO_COMPUTED on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_COMPUTED in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t721_pwsh_file_without_encoded_flag_allowed(tmp_path: Path, tool: str) -> None:
+    """FR-727 (g) negative: `pwsh -ExecutionPolicy Bypass -File x.ps1` has no -EncodedCommand prefix: allowed with
+    no marker."""
+    command = "pwsh -ExecutionPolicy Bypass -File x.ps1"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize(("tool", "command"), [("PowerShell", c) for c in T721_POWERSHELL_COMPUTED]
+                         + [("Bash", c) for c in T721_BASH_COMPUTED])
+def test_fr_727_t721_computed_git_command_blocked(tmp_path: Path, tool: str, command: str,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (h) (updated in T721): PowerShell `git @("pu"+"sh")` and `git -P @('pu'+'sh')` (subcommand not a
+    literal name), `git ("pu"+"sh")` (no subcommand word), `Set-Alias p git; p (...)` (alias definer with a git
+    token), and Bash `/usr/lib/git-core/gi?-push` (glob in a command name) are NO_COMPUTED without and with a
+    marker; main() exits 2 with NO_COMPUTED on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_COMPUTED in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T721_MENTIONS_GIT_ALLOWED)
+def test_fr_727_t721_command_mentioning_git_allowed(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 (h) negative (narrowed in T721): grep or ls with a git argument, echo of a git substitution and
+    `git log --oneline -5` are not alias definers and hold no unread script word, so they are allowed with no
+    marker through both shells."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_727_t721_powershell_get_command_git_allowed(tmp_path: Path) -> None:
+    """FR-727 (h) negative: PowerShell `(Get-Command git).Source` is not an alias definer: allowed with no
+    marker."""
+    command = "(Get-Command git).Source"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t721_command_v_git_accepted_over_block(tmp_path: Path, tool: str) -> None:
+    """FR-727 (h): `test -x "$(command -v git)" && echo ok`. Accepted over-block: the guard unwraps `command -v git`
+    (command is a wrapper) to a bare `git` with no subcommand word and no info flag, in a command that is not
+    plain, so it is NO_COMPUTED even though it only looks git up."""
+    command = 'test -x "$(command -v git)" && echo ok'
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+def test_fr_727_t721_no_computed_message_differs_and_cites_g_h() -> None:
+    """FR-727 (h): computed git commands are blocked "with their own message": NO_COMPUTED differs from NO_PLAIN
+    and names FR-727 g and h."""
+    assert guard_push.NO_COMPUTED != guard_push.NO_PLAIN
+    assert "FR-727" in guard_push.NO_COMPUTED
+    assert "g and h" in guard_push.NO_COMPUTED

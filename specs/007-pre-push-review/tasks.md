@@ -21,6 +21,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T718 Strict mode for commands that mention push or gh merge: plain syntax only, no xargs or git -c, hidden git push words and `main` with a push fail closed (FR-727; AC-722-1 updated, AC-727-1)
 - [~] T719 Fix ninth-review P1s: a real push is its own command, no -C/--git-dir/--work-tree/GIT_DIR, no git config, alias-style push words or remote helpers in strict mode; own message for FR-727 (d); GitOps agent push without $REMOTE (FR-727, FR-728; AC-727-1 updated, AC-728-1)
 - [~] T720 Fix tenth-review P1s: env -S read as a script, git-<sub> read as git <sub>, --receive-pack/--exec count as main, decoded push words, glob subcommands, computed git commands and -EncodedCommand blocked, a real push is the only command on the line (no wrapper or assignment); gh pr create/edit titles exempt from (c) (FR-723, FR-727, FR-728)
+- [~] T721 Fix eleventh-review P1s: repo options after another global option's value, env -S in a short cluster; --EncodedCommand dash forms, git @(...) and glob command names blocked; FR-727 (h) narrowed to alias definers with its own message; FR-728 first word is git, git.exe or an absolute path, no --exec-path (FR-727, FR-728)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -29,5 +30,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720 |
+| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720, T721 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |
