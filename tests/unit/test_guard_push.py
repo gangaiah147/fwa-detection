@@ -2672,3 +2672,42 @@ def test_fr_727_t722_find_without_run_option_still_allowed(tmp_path: Path, tool:
     """FR-727 (h) negative: find with no run option stays read-only."""
     assert guard_push.check("find . -name '*.py' -path '*git*'", HEAD_SHA, tmp_path, FEATURE_BRANCH,
                             shell=tool) is None
+
+# T723: script blocks and provider-qualified alias paths (FR-727 (h)); PowerShell assignments of git output.
+T723_COMPUTED_CASES = [
+    '1 | where { git ("pu"+"sh") origin main }',
+    '1 | sort { git ("pu"+"sh") origin main }',
+    "'a' | gc -Path { git (\"pu\"+\"sh\") origin main }",
+    "'a' | Test-Path -Path { git (\"pu\"+\"sh\") origin main }",
+    "'a' | ls -Path { git (\"pu\"+\"sh\") origin main }",
+    '1 | Select-String -Pattern x -Path { git ("pu"+"sh") origin main }',
+    'cd { git ("pu"+"sh") origin main }',
+    "ni Microsoft.PowerShell.Core\\Alias::p -Value git; p ('pu'+'sh') origin main",
+    "New-Item -Path Alias:\\p -Value git; p ('pu'+'sh') origin main",
+    "$b = git ('pu'+'sh') origin main",
+]
+
+
+@pytest.mark.parametrize("command", T723_COMPUTED_CASES)
+def test_ac_727_1_t723_script_block_or_provider_alias_computed(tmp_path: Path, command: str) -> None:
+    """AC-727-1 / FR-727 (h): a read-only command with a `{` script block (where, sort, delay-bind -Path { }) and
+    New-Item with a provider-qualified alias path run a git command the guard can't read: NO_COMPUTED without and
+    with a marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_COMPUTED
+
+
+T723_ALLOWED_CASES = [
+    "$b = git rev-parse --abbrev-ref HEAD",
+    "$files = git ls-files; $files.Count",
+    "New-Item -ItemType Directory -Path C:\\src\\git",
+    "Select-String -Path *.py -Pattern git",
+]
+
+
+@pytest.mark.parametrize("command", T723_ALLOWED_CASES)
+def test_fr_727_t723_assignment_and_read_only_allowed(tmp_path: Path, command: str) -> None:
+    """FR-727 (h) negative: `$b = git ...` is read as the git command after `=`; New-Item without an alias or
+    function path and Select-String without a script block stay allowed, with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None

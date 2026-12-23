@@ -79,12 +79,13 @@ _GLOB_CHARS = "*?[{"
 _ENCODED_FLAG = "-encodedcommand"  # pwsh -EncodedCommand and its prefixes, such as -e, -enc
 # FR-727 (h): in a command that is not plain, these may carry a git word; any other command with one is blocked
 _READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "dir", "cat", "type", "head", "tail",
-                       "wc", "find", "test", "[", "which", "where", "whereis", "file", "stat", "sort", "uniq", "cut",
+                       "wc", "find", "test", "[", "which", "whereis", "file", "stat", "uniq", "cut",
                        "mkdir", "md", "cd", "select-string", "sls", "get-command", "gcm", "get-childitem", "gci",
                        "get-content", "gc", "get-item", "gi", "test-path", "resolve-path", "write-output",
                        "write-host", "set-location", "sl"}
 _RUN_OPTIONS = ("-exec", "-ok", "--pre", "--compress-program")  # make a read-only command run another one
 _ITEM_COMMANDS = {"new-item", "ni", "set-item", "si"}  # blocked only for alias: and function: paths
+_PROVIDER_PATH = re.compile(r"(?:alias|function):|::", re.IGNORECASE)  # Alias:p, Microsoft.PowerShell.Core\Alias::p
 _GIT_INFO_FLAGS = {"--version", "--help", "-h", "-v", "--exec-path", "--html-path", "--man-path", "--info-path"}
 _LITERAL_SUB = re.compile(r"[a-z0-9][a-z0-9-]*")
 _DASHES = "-\u2013\u2014\u2015"  # PowerShell also reads en, em and horizontal-bar dashes as a parameter dash
@@ -706,10 +707,11 @@ def _computed_git(words: list[str], name: str, plain: bool) -> bool:
     if not (unread or not plain):
         return False
     if not unread and name in _ITEM_COMMANDS:
-        return any(w.lower().startswith(("alias:", "function:")) for w in words[1:])
-    if not unread and name in _READ_ONLY_COMMANDS and not any(
+        return any(_PROVIDER_PATH.search(w) for w in words[1:])
+    script_block = any("{" in w for w in words[1:])  # PowerShell runs a delay-bind block such as -Path { ... }
+    if not unread and name in _READ_ONLY_COMMANDS and not script_block and not any(
             w.lower().startswith(_RUN_OPTIONS) for w in words[1:]):
-        return False  # read-only, unless an option makes it run a command (find -exec, rg --pre)
+        return False  # read-only, unless a script block or option makes it run a command (find -exec, rg --pre)
     return any(_name(tok.strip("{}()")) == "git" for word in words for tok in _tokens(word))
 
 
@@ -750,6 +752,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
     needs_review = False
     moved = False
     for words in commands:
+        if shell == "PowerShell" and len(words) > 2 and words[0].startswith("$") and words[1] == "=":
+            words = words[2:]  # `$b = git rev-parse HEAD`: the command is the part after `=`
         name = _name(words[0])
         if name == "gh" and _gh_blocked(words):
             return NO_MERGE
