@@ -1,4 +1,7 @@
-"""Tests for tools/guard_push.py, the Claude Code PreToolUse push guard (spec 007, FR-722 to FR-725).
+"""Tests for tools/guard_push.py, the Claude Code PreToolUse push guard (spec 007, FR-722 to FR-725, FR-727).
+
+T718 (FR-727, AC-727-1, AC-722-1 updated): a command that mentions push (or gh and merge) must use plain syntax.
+Earlier tests whose outcome FR-727 changed on purpose now assert NO_PLAIN (or NO_MAIN for rule (d)) and say so.
 
 Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
 wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
@@ -75,9 +78,13 @@ def guard(tmp_path: Path, command: str | None, tool: str = "Bash", git: FakeGit 
 HARMLESS = ["ls", "git status", "git push --dry-run", "git push --dry-run origin feat", "git push --help",
             "git push -h", "git push -n origin feat", "git log main",
             "git checkout main", "git pull origin main", "gh pr view 4", "gh pr create --draft", "echo done",
-            'git commit -m "fix; git push origin main"', 'git commit -m "see gh pr merge docs"',
-            "git commit -m 'git push origin main && gh pr merge 4'", "echo 'gh pr merge 4'",
             "gh api repos/o/r/pulls/4"]
+
+# Before FR-727 these quoted messages were allowed as data. FR-727 (c): a word that holds the tokens `git` and
+# `push`, or `pr` and `merge`, is a push or merge the guard can't read as such, so it is blocked (NO_PLAIN). Such
+# messages go through `git commit -F <file>` (AC-722-1).
+QUOTED_PUSH_OR_MERGE_MESSAGES = ['git commit -m "fix; git push origin main"', 'git commit -m "see gh pr merge docs"',
+                                 "git commit -m 'git push origin main && gh pr merge 4'", "echo 'gh pr merge 4'"]
 
 HEREDOC_COMMIT = "git commit -F - <<'EOF'\nsubject\n\ngit push origin main\ngh pr merge 4\nEOF"
 HEREDOC_COMMIT_UNQUOTED = "git commit -F - <<EOF\nsubject\n\ngit push origin main\ngh pr merge 4\nEOF"
@@ -87,17 +94,33 @@ MULTILINE_MESSAGE = 'git commit -m "subject\n\ngit push origin main\ngh pr merge
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", HARMLESS)
 def test_ac_722_1_harmless_commands_allowed(tmp_path: Path, command: str, tool: str) -> None:
-    """AC-722-1: ls, git status, git push --dry-run/--help/-h/-n, and quoted text that mentions git push or
-    gh pr merge are allowed with no marker, through Bash and PowerShell."""
+    """AC-722-1: ls, git status, git push --dry-run/--help/-h/-n, and commands that only name main without a
+    push are allowed with no marker, through Bash and PowerShell."""
     assert guard(tmp_path, command, tool=tool) == 0
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", QUOTED_PUSH_OR_MERGE_MESSAGES)
+def test_ac_722_1_quoted_push_or_merge_message_blocked(tmp_path: Path, command: str, tool: str,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-722-1 / FR-727 (c) (revised in T718): a quoted message holding `git push ...` or `gh pr merge ...` is
+    blocked as NO_PLAIN with a marker, through Bash and PowerShell; it must go through `git commit -F <file>`.
+    Before FR-727 these were allowed as data."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", [HEREDOC_COMMIT, HEREDOC_COMMIT_UNQUOTED, MULTILINE_MESSAGE])
-def test_ac_722_1_commit_message_body_is_data(tmp_path: Path, command: str, tool: str) -> None:
-    """AC-722-1: a heredoc commit message, or a multi-line quoted message, whose lines are `git push origin main`
-    and `gh pr merge 4` is allowed with no marker (quoted text and heredoc bodies are data)."""
-    assert guard(tmp_path, command, tool=tool) == 0
+def test_ac_722_1_commit_message_body_mentioning_push_blocked(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-722-1 / FR-727 (revised in T718): a heredoc commit message (its `<` is not plain, rule (a)), or a
+    multi-line quoted message holding `git` and `push` tokens (rule (c)), whose lines are `git push origin main`
+    and `gh pr merge 4` is blocked as NO_PLAIN, even with a marker. Before FR-727 the body was data and allowed."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
 
 
 def test_ac_722_1_heredoc_then_real_push_still_checked(tmp_path: Path) -> None:
@@ -233,6 +256,9 @@ def test_fr_723_head_refspec_on_main_to_feature_allowed_with_marker(tmp_path: Pa
 
 CURRENT_BRANCH_FORMS = ["git push origin HEAD", "git push origin @", "git push", "git push origin",
                         "git push -u origin HEAD"]
+# FR-727 (a): `@` is not a plain character, so `git push origin @` is NO_PLAIN on any branch (see
+# test_fr_727_t718_at_refspec_on_feature_branch_blocked); the feature-branch tests use the plain forms only.
+PLAIN_CURRENT_BRANCH_FORMS = [c for c in CURRENT_BRANCH_FORMS if "@" not in c]
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
@@ -252,7 +278,7 @@ def test_ac_723_1_check_current_branch_main_blocked(tmp_path: Path, command: str
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
-@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+@pytest.mark.parametrize("command", PLAIN_CURRENT_BRANCH_FORMS)
 def test_fr_723_current_branch_feature_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
     """FR-723 / FR-724 negative: on a feature branch the current-branch forms are allowed with a marker and
     blocked without one."""
@@ -263,9 +289,9 @@ def test_fr_723_current_branch_feature_allowed_with_marker(tmp_path: Path, comma
     assert ["rev-parse", "--abbrev-ref", "HEAD"] in git.calls
 
 
-@pytest.mark.parametrize("command", CURRENT_BRANCH_FORMS)
+@pytest.mark.parametrize("command", PLAIN_CURRENT_BRANCH_FORMS)
 def test_fr_723_check_current_branch_feature_allowed(tmp_path: Path, command: str) -> None:
-    """FR-723: check() with current_branch feat allows the current-branch forms when HEAD has a marker."""
+    """FR-723: check() with current_branch feat allows the plain current-branch forms when HEAD has a marker."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH) is None
 
@@ -293,21 +319,38 @@ def test_ac_724_1_push_with_marker_allowed(tmp_path: Path, tool: str) -> None:
     assert ["rev-parse", "HEAD"] in git.calls
 
 
-WRAPPED_FEATURE_PUSHES = ["bash -c 'git push origin feat'", "(git push origin feat)", "true & git push origin feat",
+WRAPPED_FEATURE_PUSHES = ["true & git push origin feat",
                           "env FOO=1 git push origin feat", "command git push origin feat",
                           "GIT push origin feat", 'pwsh -Command "git push origin feat"',
-                          'eval "git push origin feat"', "echo $(git push origin feat)",
+                          'eval "git push origin feat"',
                           "git push --signed origin feat"]
+
+# FR-727: these wrapped feature pushes were marker-gated before; now they are NO_PLAIN even with a marker.
+# `bash -c` has the separate word `-c` (rule (b)); `(`, `)` and `$` are not plain (rule (a)).
+WRAPPED_FEATURE_PUSHES_NOT_PLAIN = ["bash -c 'git push origin feat'", "(git push origin feat)",
+                                    "echo $(git push origin feat)"]
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", WRAPPED_FEATURE_PUSHES)
 def test_fr_724_wrapped_feature_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
-    """FR-722 / FR-724: a non-main push inside a wrapper or compound form is blocked without a marker and
+    """FR-722 / FR-724: a non-main push inside a plain wrapper or compound form is blocked without a marker and
     allowed with one."""
     assert guard(tmp_path, command, tool=tool) == 2
     write_marker(tmp_path)
     assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", WRAPPED_FEATURE_PUSHES_NOT_PLAIN)
+def test_fr_727_t718_wrapped_feature_push_not_plain_blocked(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 (a)/(b) (revised in T718): `bash -c '...'`, `( ... )` and `$( ... )` around a feature push are not
+    plain syntax; check() is NO_PLAIN without and with a marker and main() exits 2. Before FR-727 these were
+    allowed with a marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
 
 
 def test_fr_724_marker_allow_push_false_blocked(tmp_path: Path) -> None:
@@ -339,12 +382,16 @@ def test_fr_724_other_push_forms_need_marker(tmp_path: Path, command: str) -> No
     assert guard(tmp_path, command) == 0
 
 
-def test_fr_724_commit_message_with_push_then_real_push_needs_marker(tmp_path: Path) -> None:
-    """FR-722 / FR-724: a quoted message mentioning main does not make the real push after it a push to main."""
+def test_fr_727_t718_commit_message_naming_main_then_real_push_is_main(tmp_path: Path) -> None:
+    """FR-727 (d) (revised in T718): a real push whose command text names `main` anywhere, here in a quoted commit
+    message before it, counts as a push to main: NO_MAIN without and with a marker. Before FR-727 the quoted
+    message was data and the feature push needed only a marker."""
     command = 'git commit -m "prep for main" && git push origin feat'
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH) == guard_push.NO_MAIN
     assert guard(tmp_path, command) == 2
     write_marker(tmp_path)
-    assert guard(tmp_path, command) == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH) == guard_push.NO_MAIN
+    assert guard(tmp_path, command) == 2
 
 
 def test_fr_724_check_with_no_head_blocks_push(tmp_path: Path) -> None:
@@ -419,15 +466,22 @@ POWERSHELL_ALWAYS_BLOCKED = [
 SHELL_ALWAYS_BLOCKED = ([("Bash", c) for c in BASH_ALWAYS_BLOCKED]
                         + [("PowerShell", c) for c in POWERSHELL_ALWAYS_BLOCKED])
 
-SHELL_NEEDS_MARKER = [
+# FR-727 (a): the PowerShell backtick is not plain, so these feature pushes are NO_PLAIN even with a marker
+# (before FR-727 they needed a marker and were allowed with one).
+SHELL_BACKTICK_FEATURE_PUSHES = [
     ("PowerShell", "git push origin `\n  feature"),
     ("PowerShell", "git pu`sh origin feature"),
 ]
 
 SHELL_ALLOWED = [
+    ("Bash", "echo it's fine"),
+]
+
+# FR-727 (revised in T718): before FR-727 these were allowed as quoted or escaped data. Now a Bash `\` or a
+# PowerShell backtick is not plain (rule (a)), and a quoted string holding `git` and `push` tokens is rule (c).
+SHELL_QUOTED_PUSH_TEXT_NOT_PLAIN = [
     ("Bash", 'git commit -m "path C:\\temp; git push origin main"'),
     ("PowerShell", 'Write-Output "git push origin main"'),
-    ("Bash", "echo it's fine"),
     ("PowerShell", "echo `git push origin main`"),
 ]
 
@@ -448,13 +502,13 @@ def test_fr_723_shell_forms_blocked_with_marker(tmp_path: Path, shell: str, comm
     assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
 
 
-@pytest.mark.parametrize(("shell", "command"), SHELL_NEEDS_MARKER)
-def test_fr_723_shell_feature_push_needs_marker(tmp_path: Path, shell: str, command: str) -> None:
-    """FR-722 / FR-723 / FR-724: a PowerShell backtick continuation or escape inside a feature push is blocked
-    without a marker and allowed with one."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell)
+@pytest.mark.parametrize(("shell", "command"), SHELL_BACKTICK_FEATURE_PUSHES)
+def test_fr_727_t718_powershell_backtick_feature_push_not_plain(tmp_path: Path, shell: str, command: str) -> None:
+    """FR-727 (a) (revised in T718): a PowerShell backtick continuation or escape inside a feature push is not
+    plain syntax; check() is NO_PLAIN without and with a marker. Before FR-727 it was allowed with a marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) == guard_push.NO_PLAIN
     write_marker(tmp_path)
-    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) is None
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) == guard_push.NO_PLAIN
 
 
 def test_fr_723_shell_unparsable_feature_push_blocked_with_marker(tmp_path: Path) -> None:
@@ -469,9 +523,18 @@ def test_fr_723_shell_unparsable_feature_push_blocked_with_marker(tmp_path: Path
 
 @pytest.mark.parametrize(("shell", "command"), SHELL_ALLOWED)
 def test_fr_722_shell_quoted_or_unparsable_text_allowed(tmp_path: Path, shell: str, command: str) -> None:
-    """FR-722 / FR-723 negative (AC-722-1): a Bash double-quoted backslash is literal so the message stays data,
-    a PowerShell quoted string is data, and an untokenizable command naming no push is allowed with no marker."""
+    """FR-722 / FR-723 negative (AC-722-1): an untokenizable command naming no push is allowed with no marker.
+    (The quoted-push-text cases moved to test_fr_727_t718_quoted_or_escaped_push_text_blocked in T718.)"""
     assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) is None
+
+
+@pytest.mark.parametrize(("shell", "command"), SHELL_QUOTED_PUSH_TEXT_NOT_PLAIN)
+def test_fr_727_t718_quoted_or_escaped_push_text_blocked(tmp_path: Path, shell: str, command: str) -> None:
+    """AC-722-1 / FR-727 (revised in T718): a Bash double-quoted message with a backslash, a PowerShell quoted
+    string holding `git push origin main`, and PowerShell backticks around it are blocked as NO_PLAIN with a
+    marker. Before FR-727 they were allowed as data."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, SHELL_BRANCH, shell=shell) == guard_push.NO_PLAIN
 
 
 def test_fr_722_check_shell_defaults_to_bash(tmp_path: Path) -> None:
@@ -499,15 +562,32 @@ def test_fr_722_main_passes_powershell_tool_name(tmp_path: Path, capsys: pytest.
 REDIRECT_ON_MAIN = ["git push 2>&1", "git push origin 2>&1", "git push origin > log.txt",
                     "git push origin >> log.txt", "git push origin 2> err.txt"]
 
-REDIRECT_ON_MAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in REDIRECT_ON_MAIN]
-                          + [("PowerShell", "git push origin *>&1")])
+REDIRECT_ON_MAIN_CASES = [(tool, c) for tool in SHELL_TOOLS for c in REDIRECT_ON_MAIN]
+
+# FR-727 (a) (revised in T718): `*`, `{`, `}` and `<` are not plain, so these redirected pushes are NO_PLAIN
+# before the lexer reads them (they were NO_MAIN through the lexer before FR-727). Still blocked with a marker.
+REDIRECT_NOT_PLAIN_CASES = [("PowerShell", "git push origin *>&1", MAIN),
+                            ("Bash", "git push origin {fd}>/dev/null", MAIN),
+                            ("Bash", "git push origin <<< x main", FEATURE_BRANCH)]
+
+
+@pytest.mark.parametrize(("tool", "command", "branch"), REDIRECT_NOT_PLAIN_CASES)
+def test_fr_727_t718_redirect_not_plain_blocked(tmp_path: Path, tool: str, command: str, branch: str,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-727 (a) (revised in T718): PowerShell `*>&1`, Bash `{fd}>` and Bash `<<<` redirects on a
+    push hold characters outside the plain set; with a marker check() is NO_PLAIN and main() exits 2 with
+    NO_PLAIN on stderr. Before FR-727 the lexer dropped the redirect and the push was NO_MAIN."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, branch, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool, git=FakeGit(branch=branch)) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("tool", "command"), REDIRECT_ON_MAIN_CASES)
 def test_ac_723_1_redirect_on_main_check_blocks_with_marker(tmp_path: Path, tool: str, command: str) -> None:
-    """AC-723-1 / FR-722: on main, a redirection (`2>&1`, `> log.txt`, `>> log.txt`, `2> err.txt`, PowerShell
-    `*>&1`) is not a refspec, so the push resolves to the current branch and check() returns NO_MAIN even when
-    HEAD has an allow_push marker."""
+    """AC-723-1 / FR-722: on main, a redirection (`2>&1`, `> log.txt`, `>> log.txt`, `2> err.txt`) is not a
+    refspec, so the push resolves to the current branch and check() returns NO_MAIN even when HEAD has an
+    allow_push marker. (PowerShell `*>&1` is not plain since FR-727: test_fr_727_t718_redirect_not_plain_blocked.)"""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell=tool) == guard_push.NO_MAIN
 
@@ -601,13 +681,14 @@ def test_ac_723_1_t711_bash_amp_redirect_push_to_main_blocked(tmp_path: Path, co
 
 def test_ac_723_1_t711_bash_named_fd_redirect_on_main_blocked(tmp_path: Path,
                                                               capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: on main with a marker, `git push origin {fd}>/dev/null` drops the `{fd}>` redirect, so
-    the push has no refspec and resolves to main: NO_MAIN via check() and main() exits 2."""
+    """AC-723-1 / FR-727 (a) (revised in T718): on main with a marker, `git push origin {fd}>/dev/null` holds `{`
+    and `}`, which are not plain, so it is blocked before lexing: NO_PLAIN via check() and main() exits 2. Before
+    FR-727 the lexer dropped the `{fd}>` redirect and the push resolved to main (NO_MAIN)."""
     command = "git push origin {fd}>/dev/null"
     write_marker(tmp_path)
-    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell="Bash") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, MAIN, shell="Bash") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="Bash", git=FakeGit(branch=MAIN)) == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 def test_fr_722_t711_amp_redirect_feature_push_needs_marker(tmp_path: Path) -> None:
@@ -658,15 +739,15 @@ def test_fr_723_t711_other_options_not_read_as_all(tmp_path: Path, command: str,
     assert guard(tmp_path, command, tool=tool) == 0
 
 
+# `git push origin <<< x main` moved to REDIRECT_NOT_PLAIN_CASES in T718 (`<` is not plain, FR-727 (a)).
 REDIRECT_THEN_PUSH_TO_MAIN = ["git push origin > ; git push origin main", "git push origin >\ngit push origin main",
-                              "git push origin >| x main", "git push origin <<< x main"]
+                              "git push origin >| x main"]
 
 
 @pytest.mark.parametrize("command", REDIRECT_THEN_PUSH_TO_MAIN)
 def test_ac_723_1_t711_redirect_edge_forms_still_reach_main(tmp_path: Path, command: str) -> None:
     """AC-723-1 / FR-722 (reviewer P3 regression): a dangling `>` before `;` or a newline does not swallow the
-    next command, and `>|` and `<<<` drop only their target word; from a feature branch with a marker each is
-    NO_MAIN."""
+    next command, and `>|` drops only its target word; from a feature branch with a marker each is NO_MAIN."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
 
@@ -682,13 +763,37 @@ T712_TO_MAIN = [
     "git push --dry-run --no-dry-run origin main",
     "git push --push-o --dry-run origin main",
     "git push --no-d origin feat",
-    'git push origin "refs/heads/*"',
-    'git push origin "+refs/heads/*:refs/heads/*"',
-    'git push origin "refs/heads/m*"',
-    'git push origin "feat:ma?n"',
-    'git push origin "feat:[m]ain"',
     "git push -x origin feat",
 ]
+
+# FR-727 (a) (revised in T718): glob characters `*`, `?`, `[`, `]` and braces are not plain, so these refspecs
+# are NO_PLAIN before lexing (they were NO_MAIN through the FR-723 glob rule before FR-727).
+T712_GLOB_NOT_PLAIN = [
+    ("Bash", 'git push origin "refs/heads/*"'),
+    ("Bash", 'git push origin "+refs/heads/*:refs/heads/*"'),
+    ("Bash", 'git push origin "refs/heads/m*"'),
+    ("Bash", 'git push origin "feat:ma?n"'),
+    ("Bash", 'git push origin "feat:[m]ain"'),
+    ("PowerShell", 'git push origin "refs/heads/*"'),
+    ("PowerShell", 'git push origin "+refs/heads/*:refs/heads/*"'),
+    ("PowerShell", 'git push origin "refs/heads/m*"'),
+    ("PowerShell", 'git push origin "feat:ma?n"'),
+    ("PowerShell", 'git push origin "feat:[m]ain"'),
+    ("Bash", "git push origin {main,feat}"),
+    ("Bash", "git push origin feat:{main,x}"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), T712_GLOB_NOT_PLAIN)
+def test_fr_727_t718_glob_and_brace_refspec_not_plain(tmp_path: Path, tool: str, command: str,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-727 (a) (revised in T718): from a feature branch with a marker, a refspec holding `*`, `?`,
+    `[` or a brace is not plain syntax: check() returns NO_PLAIN and main() exits 2 with NO_PLAIN on stderr.
+    Before FR-727 these were NO_MAIN (FR-723 glob and brace rule)."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
@@ -696,8 +801,9 @@ T712_TO_MAIN = [
 def test_ac_723_1_t712_unknown_option_glob_and_no_dry_run_blocked(tmp_path: Path, command: str, tool: str,
                                                                   capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-723 / FR-724: from a feature branch with a marker, a later `--no-dry-run` cancels the dry
-    run, an unknown or abbreviated long option (`--push-o`, `--no-d`) or an unknown short option (`-x`) counts as
-    main, and a refspec holding `*`, `?` or `[` counts as main: check() returns NO_MAIN and main() exits 2."""
+    run, and an unknown or abbreviated long option (`--push-o`, `--no-d`) or an unknown short option (`-x`)
+    counts as main: check() returns NO_MAIN and main() exits 2. (Glob refspecs moved to
+    test_fr_727_t718_glob_and_brace_refspec_not_plain in T718.)"""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
     assert guard(tmp_path, command, tool=tool) == 2
@@ -715,9 +821,8 @@ def test_ac_723_1_t712_no_dry_run_blocked_without_marker(tmp_path: Path, tool: s
     assert guard_push.NO_MAIN in capsys.readouterr().err
 
 
+# Brace refspecs moved to T712_GLOB_NOT_PLAIN in T718 (FR-727 (a)).
 BASH_T712_TO_MAIN = [
-    "git push origin {main,feat}",
-    "git push origin feat:{main,x}",
     "git push 2&>/dev/null main",
 ]
 
@@ -725,7 +830,7 @@ BASH_T712_TO_MAIN = [
 @pytest.mark.parametrize("command", BASH_T712_TO_MAIN)
 def test_ac_723_1_t712_bash_brace_and_amp_redirect_blocked(tmp_path: Path, command: str,
                                                            capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722 / FR-723: in Bash, a refspec holding `{` counts as main, and in `git push 2&>/dev/null
+    """AC-723-1 / FR-722 / FR-723: in Bash, in `git push 2&>/dev/null
     main` the `2` is an argument (the remote) because `&>` takes no fd prefix, so `main` is the refspec. From a
     feature branch with a marker: NO_MAIN via check() and main() exits 2."""
     write_marker(tmp_path)
@@ -804,94 +909,115 @@ def test_fr_724_t712_known_option_push_needs_marker(tmp_path: Path, command: str
 
 
 T713_BOTH_TO_MAIN = [
-    "git --config-env core.pager=HOME push origin main",
     "git --attr-source HEAD push origin main",
     "git --bogus-opt push origin main",
 ]
 
+# `git $'pu\x73h'` and `git $x` do not hold `push` as a word after normalizing, so they are not in strict mode
+# (FR-727) and the lexer still reads them as a push to main (FR-722).
 T713_BASH_TO_MAIN = [
-    "git $'push' origin main",
-    "git push $'--all' origin",
-    'git $"push" origin main',
     "git $'pu\\x73h' origin main",
-    "git push --repo <(true) origin main",
-    "git push origin main >(cat)",
     "git $x origin main",
 ]
 
-T713_POWERSHELL_TO_MAIN = [
-    "git \u2018push\u2019 origin main",
-    "git push origin \u2018main\u2019",
-    "git push origin \u201cmain\u201d",
-    "git --% push --repo=' --all --repo=' origin",
-    "git --% push origin main",
-]
-
 T713_TO_MAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T713_BOTH_TO_MAIN]
-                      + [("Bash", c) for c in T713_BASH_TO_MAIN]
-                      + [("PowerShell", c) for c in T713_POWERSHELL_TO_MAIN])
+                      + [("Bash", c) for c in T713_BASH_TO_MAIN])
+
+# FR-727 (revised in T718): these pushes to main were NO_MAIN through the lexer before FR-727. Now they are
+# NO_PLAIN before lexing: `--config-env` is rule (b); `$`, `(`, `)`, `%` and the curly quotes are rule (a).
+T713_NOT_PLAIN_CASES = (
+    [(tool, "git --config-env core.pager=HOME push origin main") for tool in SHELL_TOOLS]
+    + [("Bash", c) for c in ["git $'push' origin main", "git push $'--all' origin", 'git $"push" origin main',
+                             "git push --repo <(true) origin main", "git push origin main >(cat)",
+                             "cat <(git push origin main)"]]
+    + [("PowerShell", c) for c in ["git \u2018push\u2019 origin main", "git push origin \u2018main\u2019",
+                                   "git push origin \u201cmain\u201d",
+                                   "git --% push --repo=' --all --repo=' origin", "git --% push origin main"]])
 
 
 @pytest.mark.parametrize(("tool", "command"), T713_TO_MAIN_CASES)
 def test_ac_723_1_t713_push_to_main_blocked_with_marker(tmp_path: Path, tool: str, command: str,
                                                         capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: from a feature branch with a marker, a push to main hidden behind a git global option
-    with a separate value (`--config-env`, `--attr-source`), an unknown global option, a `$` subcommand word, Bash
-    `$'...'`/`$"..."` quoting (ANSI-C escapes decoded), Bash process substitution, PowerShell curly quotes or
-    PowerShell `--%` is NO_MAIN via check() and main() exits 2."""
+    """AC-723-1 / FR-722: from a feature branch with a marker, a push to main behind a git global option with a
+    separate value (`--attr-source`), an unknown global option, or a `$` subcommand word that does not spell
+    `push` in the text is NO_MAIN via check() and main() exits 2."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
     assert guard(tmp_path, command, tool=tool) == 2
     assert guard_push.NO_MAIN in capsys.readouterr().err
 
 
-def test_fr_724_t713_bash_ansi_c_feature_push_needs_marker(tmp_path: Path,
-                                                           capsys: pytest.CaptureFixture[str]) -> None:
-    """FR-722 / FR-724 (AC-724-1): in Bash, `git $'push' origin feat` is a git push; with no marker it is
-    NEED_REVIEW and main() exits 2."""
+@pytest.mark.parametrize(("tool", "command"), T713_NOT_PLAIN_CASES)
+def test_ac_727_1_t718_t713_hidden_push_to_main_not_plain(tmp_path: Path, tool: str, command: str,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-727 (a)/(b) (revised in T718): from a feature branch with a marker, a push to main behind
+    `--config-env`, Bash `$'...'`/`$"..."` quoting, Bash process substitution (`<(...)`, `>(...)`), PowerShell
+    curly quotes or PowerShell `--%` is NO_PLAIN via check() and main() exits 2 with NO_PLAIN on stderr. Before
+    FR-727 the lexer read each of these as NO_MAIN."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+def test_fr_727_t718_bash_ansi_c_feature_push_not_plain(tmp_path: Path,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (a) (revised in T718): in Bash, `git $'push' origin feat` holds `$`, which is not plain; it is
+    NO_PLAIN without and with a marker and main() exits 2. Before FR-727 it was NEED_REVIEW without a marker."""
     command = "git $'push' origin feat"
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NEED_REVIEW
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="Bash") == 2
-    assert guard_push.NEED_REVIEW in capsys.readouterr().err
-
-
-def test_ac_723_1_t713_bash_process_substitution_text_checked(tmp_path: Path,
-                                                              capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: the text inside Bash `<(...)` is checked on its own, like `$(...)`; `cat <(git push
-    origin main)` with no marker is NO_MAIN and main() exits 2."""
-    command = "cat <(git push origin main)"
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
-    assert guard(tmp_path, command, tool="Bash") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
 
 
 T713_BOTH_FEATURE_PUSHES = [
-    "git --config-env core.pager=HOME push origin feat",
-    "git -c user.name=x push origin feat",
     "git --no-pager push origin feat",
     "git -C . push origin feat",
 ]
 
-T713_FEATURE_PUSH_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T713_BOTH_FEATURE_PUSHES]
-                           + [("Bash", "git push origin $'feat'"),
-                              ("PowerShell", "git push origin \u2018feat\u2019"),
-                              ("PowerShell", "git --% push origin feat")])
+T713_FEATURE_PUSH_CASES = [(tool, c) for tool in SHELL_TOOLS for c in T713_BOTH_FEATURE_PUSHES]
+
+# FR-727 (revised in T718): feature pushes that were allowed with a marker before FR-727 and are now NO_PLAIN
+# even with one: `-c` and `--config-env` are rule (b); `$`, the curly quotes and `%` are rule (a).
+T713_FEATURE_PUSH_NOT_PLAIN = ([(tool, c) for tool in SHELL_TOOLS
+                                for c in ["git --config-env core.pager=HOME push origin feat",
+                                          "git -c user.name=x push origin feat"]]
+                               + [("Bash", "git push origin $'feat'"),
+                                  ("PowerShell", "git push origin \u2018feat\u2019"),
+                                  ("PowerShell", "git --% push origin feat")])
 
 
 @pytest.mark.parametrize(("tool", "command"), T713_FEATURE_PUSH_CASES)
 def test_fr_723_t713_feature_push_not_over_blocked(tmp_path: Path, tool: str, command: str) -> None:
-    """FR-722 / FR-723 negative: known git global options (with their separate value), Bash `$'...'` and
-    PowerShell curly quotes around a feature branch, and PowerShell `--%` before a feature push do not count as
-    main; from a feature branch with a marker check() returns None and main() exits 0."""
+    """FR-722 / FR-723 negative: known git global options that are plain and are not `-c`/`--config-env`
+    (`--no-pager`, `-C .`) before a feature push do not count as main; from a feature branch with a marker
+    check() returns None and main() exits 0."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
     assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize(("tool", "command"), T713_FEATURE_PUSH_NOT_PLAIN)
+def test_fr_727_t718_t713_feature_push_not_plain(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-727 (a)/(b) (revised in T718): `git -c`, `git --config-env`, Bash `$'feat'`, PowerShell curly quotes
+    and PowerShell `--%` around a feature push are NO_PLAIN even with a marker, and main() exits 2. Before
+    FR-727 these were allowed with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
 
 
 T713_BASH_NO_PUSH = [
     "diff <(git log -1) <(git log -2)",
     "git --no-pager log",
     "git --bogus-opt status",
+]
+
+# FR-727 (a) (revised in T718): these mention `push` as a word and hold `$` and `\`, so they are NO_PLAIN even
+# though they run no push (before FR-727 they were allowed with no marker).
+T713_BASH_MENTIONS_PUSH_NOT_PLAIN = [
     "echo $'it\\'s main push'",
     "git commit -m $'push to main\\n'",
 ]
@@ -900,11 +1026,20 @@ T713_BASH_NO_PUSH = [
 @pytest.mark.parametrize("command", T713_BASH_NO_PUSH)
 def test_ac_722_1_t713_bash_non_push_allowed_without_marker(tmp_path: Path, command: str) -> None:
     """AC-722-1 / FR-722 negative: in Bash, process substitutions with no push, a known global option before a
-    non-push subcommand, an unknown global option with no word containing `push`, a `$'...'` string (with an
-    escaped quote) passed to a non-git command, and a `$'...'` commit message under a known subcommand are
-    allowed with no marker: check() returns None and main() exits 0."""
+    non-push subcommand, and an unknown global option with no word containing `push` are allowed with no marker:
+    check() returns None and main() exits 0."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
     assert guard(tmp_path, command, tool="Bash") == 0
+
+
+@pytest.mark.parametrize("command", T713_BASH_MENTIONS_PUSH_NOT_PLAIN)
+def test_fr_727_t718_bash_ansi_c_text_mentioning_push_not_plain(tmp_path: Path, command: str) -> None:
+    """FR-727 (a) (revised in T718): a `$'...'` string mentioning `push` passed to `echo`, or used as a commit
+    message, is NO_PLAIN with a marker and main() exits 2; a commit message that mentions push goes through
+    `git commit -F <file>`. Before FR-727 these were allowed with no marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -920,40 +1055,42 @@ T714_COMMENT_FEATURE_PUSH = "# it's a feature push\ngit push -u origin feat\n# t
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 def test_ac_723_1_t714_comment_lines_around_push_to_main_blocked(tmp_path: Path, tool: str,
                                                                  capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: comment lines holding an apostrophe (`# don't push yet`) end at the newline and do not
-    open a quote, so the `git push origin main` line between them is read; from a feature branch with no marker
-    check() is NO_MAIN and main() exits 2."""
+    """AC-723-1 / FR-727 (a) (revised in T718): comment lines around `git push origin main` hold `#`, which is not
+    plain, so the command is blocked before lexing; from a feature branch with no marker check() is NO_PLAIN and
+    main() exits 2. Before FR-727 the lexer read the push line and returned NO_MAIN."""
     command = T714_COMMENT_TO_MAIN
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool=tool) == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
-def test_fr_724_t714_comment_lines_around_feature_push_need_marker(tmp_path: Path, tool: str,
-                                                                   capsys: pytest.CaptureFixture[str]) -> None:
-    """FR-722 / FR-724 (AC-724-1): a feature push between comment lines holding apostrophes is still a push; from
-    a feature branch with no marker check() is NEED_REVIEW and main() exits 2."""
+def test_fr_727_t718_comment_lines_around_feature_push_not_plain(tmp_path: Path, tool: str,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 (a) (revised in T718): a feature push between `#` comment lines is not plain syntax; check() is
+    NO_PLAIN without and with a marker and main() exits 2. Before FR-727 it was NEED_REVIEW without a marker."""
     command = T714_COMMENT_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool=tool) == 2
-    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", ["git push -u origin feat # then main later",
                                      "# note: don't\ngit push origin feat"])
-def test_fr_723_t714_comment_text_not_read_as_refspec(tmp_path: Path, command: str, tool: str) -> None:
-    """FR-722 / FR-723 negative: words after an unquoted `#` at the start of a word are a comment, not refspecs
-    (`# then main later` does not target main), and a comment line with an apostrophe does not swallow the next
-    line; from a feature branch with a marker check() returns None and main() exits 0."""
+def test_fr_727_t718_comment_with_feature_push_not_plain(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 (a) (revised in T718): a feature push with a `#` comment on its line or on the line before is not
+    plain; from a feature branch with a marker check() is NO_PLAIN and main() exits 2. Before FR-727 the comment
+    was skipped and the push was allowed with a marker."""
     write_marker(tmp_path)
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
-    assert guard(tmp_path, command, tool=tool) == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
-@pytest.mark.parametrize("command", ['git commit -m "# don\'t push to main"', "echo a#b", "git log --grep='#1'"])
+@pytest.mark.parametrize("command", ["echo a#b", "git log --grep='#1'"])
 def test_ac_722_1_t714_hash_in_quotes_or_word_allowed_without_marker(tmp_path: Path, command: str,
                                                                      tool: str) -> None:
     """AC-722-1 / FR-722 negative: a `#` inside quotes or inside a word is data, not a comment, and the command is
@@ -962,37 +1099,49 @@ def test_ac_722_1_t714_hash_in_quotes_or_word_allowed_without_marker(tmp_path: P
     assert guard(tmp_path, command, tool=tool) == 0
 
 
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t718_hash_in_message_mentioning_push_not_plain(tmp_path: Path, tool: str) -> None:
+    """AC-722-1 / FR-727 (a) (revised in T718): `git commit -m "# don't push to main"` mentions `push` and holds
+    `#`, so it is NO_PLAIN with a marker and main() exits 2 (use `git commit -F <file>`). Before FR-727 it was
+    allowed with no marker."""
+    write_marker(tmp_path)
+    command = 'git commit -m "# don\'t push to main"'
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
 def test_ac_723_1_t714_bash_hash_inside_word_not_a_comment(tmp_path: Path,
                                                            capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: in Bash, a `#` inside a word (`it#s`) does not start a comment, so the push after `;` is
-    read; from a feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    """AC-723-1 / FR-727 (a) (revised in T718): `echo it#s fine; git push origin main` holds `#`, so it is blocked
+    before lexing; from a feature branch with a marker check() is NO_PLAIN and main() exits 2. Before FR-727 the
+    lexer read the push after `;` and returned NO_MAIN."""
     write_marker(tmp_path)
     command = "echo it#s fine; git push origin main"
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="Bash") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["<# don't #> git push origin main", "<# unclosed git push origin main"])
 def test_ac_723_1_t714_powershell_block_comment_push_to_main_blocked(tmp_path: Path, command: str,
                                                                      capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-722: in PowerShell, `<# ... #>` is a block comment (its apostrophe opens no quote) and the
-    push after it is read; an unclosed `<#` is unparsable, so the raw-text fallback finds the push to main. From a
-    feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    """AC-723-1 / FR-727 (a) (revised in T718): a PowerShell `<# ... #>` block comment (closed or not) before a
+    push to main holds `<` and `#`, so it is blocked before lexing; from a feature branch with a marker check() is
+    NO_PLAIN and main() exits 2. Before FR-727 these were NO_MAIN."""
     write_marker(tmp_path)
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
-def test_fr_723_t714_powershell_multiline_block_comment_feature_push_allowed(tmp_path: Path) -> None:
-    """FR-722 / FR-723 negative: in PowerShell, a `<# ... #>` block comment spanning lines is skipped and the
-    feature push after it is read normally; from a feature branch with a marker check() returns None and main()
-    exits 0."""
+def test_fr_727_t718_powershell_multiline_block_comment_feature_push_not_plain(tmp_path: Path) -> None:
+    """FR-727 (a) (revised in T718): a PowerShell `<# ... #>` block comment spanning lines before a feature push
+    is not plain; from a feature branch with a marker check() is NO_PLAIN and main() exits 2. Before FR-727 it
+    was allowed with a marker."""
     write_marker(tmp_path)
     command = "<# a\nb #>\ngit push -u origin feat"
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
-    assert guard(tmp_path, command, tool="PowerShell") == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
 
 
 T714_GLOBAL_OPTION_TO_MAIN = [
@@ -1066,33 +1215,36 @@ def test_ac_723_1_t715_powershell_midword_hash_push_to_main_blocked(tmp_path: Pa
                                                                     capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722: in PowerShell, a `#` right after a quote, `{`, `}`, `=`, `(`, `)`, `;` or `,` inside a
     word, or a `<#` inside a word, makes the command unparsable; the raw-text fallback finds `git ... push ...
-    main`. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    main`. From a feature branch with no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 def test_ac_723_1_t715_powershell_midword_hash_feature_push_blocked_without_marker(
         tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722 / FR-723 (revised in T716): in PowerShell, a feature push around a `{#` mid-word hash is
     unparsable, and an unparsable git push counts as a push to main; from a feature branch with no marker check()
-    is NO_MAIN and main() exits 2. Before T716 this expected NEED_REVIEW."""
+    is NO_PLAIN and main() exits 2. Before T716 this expected NEED_REVIEW. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
     command = T715_MIDWORD_HASH_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 def test_ac_723_1_t715_powershell_midword_hash_feature_push_blocked_with_marker(
         tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-723 (revised in T716): the same unparsable feature push, from a feature branch with a marker
-    for HEAD, is still NO_MAIN (a marker never allows an unparsable push) and main() exits 2. Before T716 this was
-    allowed."""
+    for HEAD, is NO_PLAIN (a marker never allows an unparsable push) and main() exits 2. Before T716 this was
+    allowed. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
     write_marker(tmp_path)
     command = T715_MIDWORD_HASH_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["Write-Output a#b", "$v#x", "if ($true) { git status } # done",
@@ -1130,8 +1282,13 @@ T716_HERESTRING_UNCLOSED = "git commit -m @'\nno end\ngit push origin feat"
 
 T716_UNPARSABLE_PUSH_WITH_MARKER = [
     ("Bash", "git push --all origin 'unclosed"),
-    ("PowerShell", "if ($true) {#x\ngit push --all origin\n}"),
     ("Bash", "git push origin feat 'unclosed"),
+]
+
+# FR-727 (a) (revised in T718): `(`, `$`, `{`, `#` and `}` are not plain, so this unparsable PowerShell push is
+# NO_PLAIN before the FR-723 raw-text fallback runs (it was NO_MAIN before FR-727).
+T716_UNPARSABLE_PUSH_NOT_PLAIN = [
+    ("PowerShell", "if ($true) {#x\ngit push --all origin\n}"),
 ]
 
 T716_UNPARSABLE_NO_PUSH = [
@@ -1145,10 +1302,12 @@ def test_ac_723_1_t716_powershell_any_midword_hash_push_to_main_blocked(tmp_path
                                                                         capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722 / FR-723: in PowerShell, any unquoted `#` inside a word (after `+`, `.Length`, `]`) makes
     the command unparsable, so an apostrophe after it opens no quote that hides the push; the unparsable push
-    counts as main. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    counts as main. From a feature branch with no marker check() is NO_PLAIN and main() exits 2.
+    Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", T716_HERESTRING_TO_MAIN)
@@ -1156,37 +1315,42 @@ def test_ac_723_1_t716_powershell_herestring_then_push_to_main_blocked(tmp_path:
                                                                        capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722: a PowerShell here-string `@'`/`@"` runs to a line starting with `'@`/`"@`, so a quote
     character in its body does not swallow the `git push origin HEAD:main` line after it. From a feature branch
-    with no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    with no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
-def test_ac_724_1_t716_powershell_herestring_then_feature_push_needs_marker(
+def test_fr_727_t718_powershell_herestring_then_feature_push_not_plain_without_marker(
         tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-724-1 / FR-722 / FR-724: a feature push after a closed PowerShell here-string is parsed normally; from a
-    feature branch with no marker check() is NEED_REVIEW and main() exits 2."""
+    """FR-727 (a) (revised in T718): a feature push after a closed PowerShell here-string holds `@`, which is not
+    plain; from a feature branch with no marker check() is NO_PLAIN and main() exits 2. Before FR-727 it was
+    NEED_REVIEW."""
     command = T716_HERESTRING_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NEED_REVIEW
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NEED_REVIEW in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
-def test_ac_724_1_t716_powershell_herestring_then_feature_push_allowed_with_marker(tmp_path: Path) -> None:
-    """AC-724-1 / FR-722 / FR-724 negative: the same feature push after a closed here-string, from a feature
-    branch with a marker for HEAD, is allowed; check() returns None and main() exits 0."""
+def test_fr_727_t718_powershell_herestring_then_feature_push_not_plain_with_marker(tmp_path: Path) -> None:
+    """FR-727 (a) (revised in T718): the same feature push after a closed here-string, from a feature branch with
+    a marker for HEAD, is NO_PLAIN and main() exits 2 (the commit and the push must be separate commands, the
+    message through `git commit -F <file>`). Before FR-727 it was allowed with a marker."""
     write_marker(tmp_path)
     command = T716_HERESTRING_FEATURE_PUSH
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
-    assert guard(tmp_path, command, tool="PowerShell") == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
 
 
-def test_ac_722_1_t716_powershell_herestring_body_is_data(tmp_path: Path) -> None:
-    """AC-722-1 / FR-722 negative: a PowerShell here-string body that mentions `git push origin main` is data;
-    with no marker check() returns None and main() exits 0."""
+def test_ac_722_1_t716_powershell_herestring_body_mentioning_push_blocked(tmp_path: Path) -> None:
+    """AC-722-1 / FR-727 (a) (revised in T718): a PowerShell here-string commit message whose body mentions
+    `git push origin main` is blocked as NO_PLAIN even with a marker; AC-722-1 now sends such messages through
+    `git commit -F <file>`. Before FR-727 the body was data and allowed."""
+    write_marker(tmp_path)
     command = T716_HERESTRING_BODY_ONLY
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
-    assert guard(tmp_path, command, tool="PowerShell") == 0
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
 
 
 @pytest.mark.parametrize("command", [T716_HERESTRING_SUBSTITUTION, T716_HERESTRING_UNCLOSED])
@@ -1194,22 +1358,35 @@ def test_ac_723_1_t716_powershell_herestring_substitution_or_unclosed_blocked(
         tmp_path: Path, command: str, capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722 / FR-723: a `$(git push origin main)` inside an `@"` here-string body is still checked,
     and an unclosed `@'` here-string is unparsable, so the push in it counts as main. From a feature branch with
-    no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("tool", "command"), T716_UNPARSABLE_PUSH_WITH_MARKER)
 def test_ac_723_1_t716_unparsable_push_blocked_with_marker(tmp_path: Path, tool: str, command: str,
                                                            capsys: pytest.CaptureFixture[str]) -> None:
-    """AC-723-1 / FR-723: when the command can't be tokenized (unbalanced quote in Bash, mid-word `#` in
-    PowerShell), a `git ... push` in the raw text counts as a push to main (fail closed), even to a feature
-    branch; from a feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    """AC-723-1 / FR-723: when a plain command can't be tokenized (unbalanced quote in Bash), a `git ... push` in
+    the raw text counts as a push to main (fail closed), even to a feature branch; from a feature branch with a
+    marker check() is NO_MAIN and main() exits 2."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
     assert guard(tmp_path, command, tool=tool) == 2
     assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T716_UNPARSABLE_PUSH_NOT_PLAIN)
+def test_fr_727_t718_unparsable_push_not_plain_with_marker(tmp_path: Path, tool: str, command: str,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-727 (a) (revised in T718): an unparsable PowerShell push with a mid-word `#` holds characters
+    outside the plain set; from a feature branch with a marker check() is NO_PLAIN and main() exits 2. Before
+    FR-727 the raw-text fallback returned NO_MAIN."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("tool", "command"), T716_UNPARSABLE_NO_PUSH)
@@ -1294,8 +1471,10 @@ T717_ACCEPTED_OVER_BLOCK = 'echo "$(date) git push origin main"'
 T717_STILL_ALLOWED = [
     ("Bash", "git commit -m \"$(cat <<'EOF'\nT1: fix (FR-1)\nEOF\n)\""),
     ("Bash", 'git commit -m "$(date) done"'),
-    ("PowerShell", "git commit -m @'\ngit push origin main\n'@"),
 ]
+
+# FR-727 (a) (revised in T718): was in T717_STILL_ALLOWED; a here-string message that mentions a push holds `@`.
+T717_HERESTRING_MENTIONING_PUSH = "git commit -m @'\ngit push origin main\n'@"
 
 
 @pytest.mark.parametrize("command", T717_MIDWORD_HERESTRING_TO_MAIN)
@@ -1303,10 +1482,11 @@ def test_ac_723_1_t717_powershell_midword_herestring_push_to_main_blocked(tmp_pa
                                                                           capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722 / FR-723: in PowerShell an `@'` or `@"` inside a word (after `a` or `=`) is an ordinary
     quote, not a here-string, so the command is unparsable and the `git push origin main` in it counts as main.
-    From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    From a feature branch with no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="PowerShell") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("tool", "command"), T717_TEXT_AFTER_SUBSTITUTION_TO_MAIN)
@@ -1315,28 +1495,246 @@ def test_ac_723_1_t717_text_after_substitution_in_quotes_push_to_main_blocked(
     """AC-723-1 / FR-722: the guard ends a `$(...)` at its first balanced `)`, which the shell may ignore (a `case`
     pattern, `\\)`, a comment or a quote). Inside double quotes or an `@"` here-string, the text after each `$(...)`
     or backtick substitution up to the closing quote is also checked as code, so the push to main is found. From
-    a feature branch with no marker check() is NO_MAIN and main() exits 2."""
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    a feature branch with no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool=tool) == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 def test_ac_723_1_t717_text_after_substitution_accepted_over_block(tmp_path: Path,
                                                                     capsys: pytest.CaptureFixture[str]) -> None:
     """AC-723-1 / FR-722 edge: `echo "$(date) git push origin main"` only prints text, but the text after the
     `$(...)` inside double quotes is checked as code, so it is blocked as a push to main. The spec accepts this
-    over-block. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    over-block. From a feature branch with no marker check() is NO_PLAIN and main() exits 2. Revised in T718: FR-727 (a)
+    blocks it before lexing (characters outside the plain set), so the reason is NO_PLAIN, not NO_MAIN."""
     command = T717_ACCEPTED_OVER_BLOCK
-    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
     assert guard(tmp_path, command, tool="Bash") == 2
-    assert guard_push.NO_MAIN in capsys.readouterr().err
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("tool", "command"), T717_STILL_ALLOWED)
 def test_ac_722_1_t717_substitution_and_herestring_regressions_allowed(tmp_path: Path, tool: str,
                                                                        command: str) -> None:
-    """AC-722-1 / FR-722 negative: a commit message built from a `$(cat <<'EOF' ...)` heredoc, a `"$(date) done"`
-    message, and a PowerShell here-string at the start of a word whose body mentions a push stay allowed with no
-    marker; check() returns None and main() exits 0."""
+    """AC-722-1 / FR-722 negative: a commit message built from a `$(cat <<'EOF' ...)` heredoc and a `"$(date) done"`
+    message (neither mentions push or gh, so strict mode is off) stay allowed with no marker; check() returns None
+    and main() exits 0."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
     assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_727_t718_powershell_herestring_message_mentioning_push_blocked(tmp_path: Path) -> None:
+    """AC-722-1 / FR-727 (a) (revised in T718): a PowerShell here-string at the start of a word whose body mentions
+    `git push origin main` is NO_PLAIN with a marker and main() exits 2. Before FR-727 it was allowed as data."""
+    write_marker(tmp_path)
+    command = T717_HERESTRING_MENTIONING_PUSH
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T718: strict mode for commands that mention push or gh merge: plain syntax only, no xargs or git -c, hidden git
+# push words and `main` with a push fail closed (FR-727; AC-722-1 updated, AC-727-1)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T718_AC_727_1_ALLOWED = [
+    "git push origin feature 2>&1",
+    'git add . && git commit -m "x" && git push -u origin feature',
+]
+
+T718_AC_727_1_NOT_PLAIN = [
+    "git push origin feature; echo $(date)",
+    'echo "$(case a in a) git push origin main;; esac)"',
+    "git push origin feat,main",
+    "echo main | xargs git push origin",
+    "git -c push.default=matching push origin",
+    "trap 'git push origin feature' EXIT",
+    "coproc git push origin feature",
+    'gh alias set m "pr merge"',
+]
+
+T718_AC_722_1_ALLOWED = [
+    'git commit -m "fix push guard"',
+    "git stash push -m wip",
+    "git -C repo push --dry-run",
+    "git commit -F - <<'EOF'\nT1: fix the guard (FR-1) # note <x>\nEOF",
+]
+
+T718_NOT_STRICT_OR_PLAIN_ALLOWED = [
+    "python tools/mark_reviewed.py --findings .deliver/push/findings.json",
+    'gh pr create --title "push guard" --body x',
+]
+
+T718_CONFIG_AND_EXEC_NOT_PLAIN = [
+    "git -c push.default=matching push origin",
+    "GIT_CONFIG_COUNT=1 git push origin feature",
+    'git rebase --exec "git push origin feature" HEAD~1',
+    'git rebase --exec "git push origin feature" base',
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_AC_727_1_ALLOWED)
+def test_ac_727_1_t718_plain_feature_push_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-727-1: `git push origin feature 2>&1` and `git add . && git commit -m "x" && git push -u origin
+    feature` are plain syntax; from a feature branch with a marker check() returns None and main() exits 0, through
+    Bash and PowerShell."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_AC_727_1_ALLOWED)
+def test_ac_727_1_t718_plain_feature_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-727-1 / FR-724 negative: the same plain feature pushes with no marker are NEED_REVIEW (strict mode does
+    not replace the review gate) and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_AC_727_1_NOT_PLAIN)
+def test_ac_727_1_t718_not_plain_blocked_with_marker(tmp_path: Path, command: str, tool: str,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 / FR-727 (a)/(b)/(c): from a feature branch with a marker, `$(date)` after a push, a `case` inside
+    `$(...)`, a comma refspec, `xargs`, `git -c`, `trap '...'`, `coproc` and `gh alias set m "pr merge"` are
+    blocked as NO_PLAIN through Bash and PowerShell; main() exits 2 with NO_PLAIN on stderr."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_727_1_t718_push_then_main_word_is_main(tmp_path: Path, tool: str,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 / FR-727 (d): `git push origin feature && echo main` is a real push whose text names `main`, so
+    it counts as a push to main: from a feature branch with a marker check() is NO_MAIN and main() exits 2."""
+    write_marker(tmp_path)
+    command = "git push origin feature && echo main"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git push --dry-run origin feat; echo main",
+                                     "git push origin feat && git log main-backup"])
+def test_fr_727_t718_main_rule_edges_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 (d) negative: rule (d) applies only to a push that is not a dry run, and only to `main` as a word
+    (`main-backup` is a longer name); from a feature branch with a marker check() returns None."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_AC_722_1_ALLOWED)
+def test_ac_722_1_t718_strict_mode_allowed_without_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-722-1 (updated): `git commit -m "fix push guard"`, `git stash push -m wip`, `git -C repo push
+    --dry-run`, and a heredoc commit message with no push or gh word whose body has `#`, `(` and `<` are allowed
+    with no marker through Bash and PowerShell; check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_NOT_STRICT_OR_PLAIN_ALLOWED)
+def test_fr_727_t718_push_in_path_or_plain_title_allowed(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 negative: `push` inside a path (`.deliver/push/findings.json`) is part of a longer name, so strict
+    mode is off; `gh pr create --title "push guard"` is plain and holds no `git` token or merge. Both are allowed
+    with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_727_t718_powershell_push_location_allowed(tmp_path: Path) -> None:
+    """FR-727 negative: in PowerShell, `Push-Location x; git status` does not have `push` as a word (it is part of
+    `Push-Location`), so strict mode is off and it is allowed with no marker."""
+    command = "Push-Location x; git status"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+    assert guard(tmp_path, command, tool="PowerShell") == 0
+
+
+def test_fr_727_t718_quote_split_push_word_is_main(tmp_path: Path) -> None:
+    """FR-727 / FR-723: `pu''sh` normalizes to `push`, so strict mode is on; `git pu''sh origin main` is plain and
+    the lexer reads a push to main: NO_MAIN with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check("git pu''sh origin main", HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == (
+        guard_push.NO_MAIN)
+
+
+def test_fr_727_t718_quote_split_push_word_needs_marker(tmp_path: Path) -> None:
+    """FR-727 / FR-724: `git pu''sh origin feature` is a plain feature push; NEED_REVIEW with no marker and
+    allowed with one."""
+    command = "git pu''sh origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NEED_REVIEW
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t718_quote_split_push_word_turns_on_strict_mode(tmp_path: Path, tool: str) -> None:
+    """FR-727 (b): strict mode is decided on the normalized text, so `echo x | xargs git pu''sh origin` holds
+    `push` as a word and `xargs`: NO_PLAIN with a marker."""
+    write_marker(tmp_path)
+    command = "echo x | xargs git pu''sh origin"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t718_non_ascii_space_not_plain(tmp_path: Path, tool: str) -> None:
+    """FR-727 (a) edge: a no-break space (U+00A0) between `push` and the remote is not an ASCII space, so the push
+    is NO_PLAIN with a marker and main() exits 2."""
+    write_marker(tmp_path)
+    command = "git push\u00a0origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T718_CONFIG_AND_EXEC_NOT_PLAIN)
+def test_fr_727_t718_config_and_rebase_exec_not_plain(tmp_path: Path, command: str, tool: str) -> None:
+    """FR-727 (a)/(b)/(c): `git -c push.default=matching push origin` (separate `-c`), `GIT_CONFIG_COUNT=1 git
+    push` (`GIT_CONFIG`), `git rebase --exec "git push ..." HEAD~1` (`~` is not plain, rule (a)) and `git rebase
+    --exec "git push ..." base` (`git` and `push` tokens after the subcommand, rule (c)) are NO_PLAIN with a
+    marker and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t718_at_refspec_on_feature_branch_blocked(tmp_path: Path, tool: str) -> None:
+    """FR-727 (a) (moved from the FR-723 current-branch feature tests): `git push origin @` holds `@`, which is
+    not plain, so on a feature branch with a marker it is NO_PLAIN and main() exits 2."""
+    write_marker(tmp_path)
+    assert guard_push.check("git push origin @", HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == (
+        guard_push.NO_PLAIN)
+    assert guard(tmp_path, "git push origin @", tool=tool) == 2
+
+
+def test_fr_727_t718_no_plain_message_suggests_commit_file() -> None:
+    """FR-727 (a): the block message asks for plain syntax and suggests `git commit -F <file>`."""
+    assert "plain syntax" in guard_push.NO_PLAIN
+    assert "git commit -F <file>" in guard_push.NO_PLAIN
+
+
+def test_fr_727_t718_main_exits_2_with_no_plain_on_stderr(tmp_path: Path,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-727 / FR-722: main() fed Bash hook JSON for `git push origin feature; echo $(date)` with a marker exits 2
+    and writes the NO_PLAIN reason to stderr."""
+    write_marker(tmp_path)
+    assert guard(tmp_path, "git push origin feature; echo $(date)") == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+def test_fr_727_t718_guard_sh_exits_2_with_no_plain(tmp_path: Path) -> None:
+    """FR-727 / FR-725: tools/guard_push.sh, fed Bash hook JSON for `trap 'git push origin feature' EXIT`, exits 2
+    with the NO_PLAIN reason on stderr."""
+    done = run_guard_sh(tmp_path, hook_json("trap 'git push origin feature' EXIT", cwd=tmp_path))
+    assert done.returncode == 2, done.stderr
+    assert guard_push.NO_PLAIN in done.stderr

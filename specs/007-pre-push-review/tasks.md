@@ -18,6 +18,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T715 Fix sixth-review P1 in `guard_push.py`: PowerShell `#` at a token boundary inside a word, and `<#` mid-word, are unparsable (FR-722)
 - [~] T716 Fix seventh-review P1s in `guard_push.py`: any PowerShell mid-word `#` is unparsable, PowerShell here-strings, an unparsable git push counts as main (FR-722, FR-723)
 - [~] T717 Fix eighth-review P1s in `guard_push.py`: PowerShell `@'`/`@"` inside a word is unparsable; text after a `$(...)` or backtick inside double quotes or an `@"` here-string is checked as code (FR-722)
+- [~] T718 Strict mode for commands that mention push or gh merge: plain syntax only, no xargs or git -c, hidden git push words and `main` with a push fail closed (FR-727; AC-722-1 updated, AC-727-1)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -26,5 +27,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-726 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717 |
+| FR-721 to FR-727 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |

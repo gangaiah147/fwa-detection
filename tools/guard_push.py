@@ -8,6 +8,8 @@ Registered in .claude/settings.json for the Bash and PowerShell tools (through t
 - Any other `git push`: blocked until the Code Review Agent reviewed HEAD, that is until
   .deliver/reviewed/<HEAD sha>.json holds "allow_push": true (written by tools/mark_reviewed.py).
 - `git push --dry-run` or `--help`, other commands, other tools, and input that is not hook JSON: allowed (exit 0).
+- FR-727 strict mode: a command that mentions push (or gh and merge) must use plain syntax, which the lexer reads
+  exactly; otherwise it is blocked even with a marker. A push whose text names main anywhere counts as main.
 
 The command is tokenized with quoting respected, so quoted text and heredoc bodies (commit messages) are data.
 Commands inside `$(...)`, backticks, `bash -c '...'`, `pwsh -Command ...` and `eval` are checked too, and wrappers
@@ -63,6 +65,15 @@ _POSIX_C_FLAG = re.compile(r"-[a-z]*c[a-z]*")
 _FALLBACK_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.IGNORECASE | re.DOTALL)
 _FALLBACK_MERGE = re.compile(r"\bgh\b.*\bmerge", re.IGNORECASE | re.DOTALL)
 _OPERATORS = ";&|()"
+# FR-727 strict mode: a command that mentions push (or gh and merge) may use only plain syntax, which the lexer
+# reads exactly. Normalized text drops quotes, backticks, backslashes and `$` so `pu''sh` still reads as push.
+_NORMALIZE = str.maketrans("", "", "'\"`\\$\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
+_PLAIN = re.compile(r"[A-Za-z0-9 \t\r\n\-_./:=+'\";&|>]*")
+_PUSH_WORD = re.compile(r"(?<![\w./-])push(?![\w./-])", re.IGNORECASE | re.ASCII)
+_GH_WORD = re.compile(r"(?<![\w./-])gh(?![\w-])", re.IGNORECASE | re.ASCII)
+_MAIN_WORD = re.compile(r"(?<![\w-])main(?![\w-])", re.IGNORECASE | re.ASCII)
+_FEEDERS = re.compile(r"xargs|GIT_CONFIG", re.IGNORECASE)  # can feed a push its destinations or config
+_CONFIG_OPTION = re.compile(r"(?<![\w-])(?:-c|--config-env)(?![\w-])")
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 GitRunner = Callable[[list[str]], str]
@@ -71,6 +82,10 @@ NEED_REVIEW = ("Push blocked: HEAD has not been reviewed. Run the code-reviewer 
                "first: /review-push (or /deliver, which records its review). Spec 007, FR-724.")
 NO_MERGE = "Blocked: only a person merges PRs (Article VIII). Ask the developer to merge on GitHub."
 NO_MAIN = "Blocked: pushing to main is never allowed from Claude. Push a feature branch and open a PR."
+NO_PLAIN = ("Blocked: a command that mentions git push or gh merge must use plain syntax so the guard can read it "
+            "exactly: letters, digits, spaces, quotes, - _ . / : = + and ; & | > only; no xargs, git -c or hidden "
+            "git push words (spec 007, FR-727). Run git push as its own plain command. For a commit message that "
+            "mentions push, write it to a file and use git commit -F <file>.")
 
 
 class _Unparsable(ValueError):
@@ -548,9 +563,42 @@ def _reviewed(root: Path, head_sha: str | None) -> bool:
     return isinstance(marker, dict) and marker.get("allow_push") is True
 
 
+def _strict_text_verdict(command: str) -> tuple[bool, str | None]:
+    """FR-727 (a) and (b): (strict mode?, reason to block)."""
+    norm = command.translate(_NORMALIZE)
+    if not (_PUSH_WORD.search(norm) or (_GH_WORD.search(norm) and "merge" in norm.lower())):
+        return False, None
+    if not _PLAIN.fullmatch(command):
+        return True, NO_PLAIN
+    if _FEEDERS.search(norm) or _CONFIG_OPTION.search(norm):
+        return True, NO_PLAIN
+    return True, None
+
+
+def _hidden_push_or_merge(words: list[str]) -> bool:
+    """FR-727 (c): `git` and `push` (or `gh` and merge) words that this command doesn't run as git or gh."""
+    if _name(words[0]) == "git" and not any(c.isspace() for c in words[0]):
+        tail = _git_subcommand(words)[1]
+    elif _name(words[0]) == "gh" and not any(c.isspace() for c in words[0]):
+        tail = words[1:]
+    else:
+        tail = words
+    tokens: set[str] = set()
+    for word in tail:
+        parts = [_name(part) for part in re.split(r"[\s=]+", word) if part]
+        if "pr" in parts and any("merge" in part for part in parts):
+            return True
+        tokens.update(parts)
+    has_merge = any("merge" in token for token in tokens)
+    return ("git" in tokens and "push" in tokens) or ("gh" in tokens and has_merge)
+
+
 def check(command: str, head_sha: str | None, root: Path, current_branch: str | None = None,
           shell: str = "Bash") -> str | None:
     """The reason to block this shell command, or None to allow it."""
+    strict, reason = _strict_text_verdict(command)
+    if reason:
+        return reason
     try:
         commands = _simple_commands(command, powershell=shell == "PowerShell")
     except _Unparsable:  # FR-723: can't tokenize, so judge the raw text
@@ -565,6 +613,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         name = _name(words[0])
         if name == "gh" and _gh_blocked(words):
             return NO_MERGE
+        if strict and _hidden_push_or_merge(words):
+            return NO_PLAIN
         if name != "git":
             continue
         sub, args, suspect = _git_subcommand(words)
@@ -577,6 +627,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if verdict == "main":
             return NO_MAIN
         needs_review = needs_review or verdict == "push"
+    if needs_review and _MAIN_WORD.search(command.translate(_NORMALIZE)):
+        return NO_MAIN  # FR-727 (d): a push whose text names main anywhere counts as a push to main
     if needs_review and not _reviewed(root, head_sha):
         return NEED_REVIEW
     return None
