@@ -2751,3 +2751,38 @@ def test_fr_727_t724_unspaced_assignment_push_computed(tmp_path: Path) -> None:
     """FR-727 (h): $b=git ('pu'+'sh') origin main is read as a git command with a computed subcommand."""
     assert guard_push.check("$b=git ('pu'+'sh') origin main", HEAD_SHA, tmp_path, FEATURE_BRANCH,
                             shell="PowerShell") is not None
+
+# T725: a $( or backtick left in a word after the lexer's own placeholders is quoted code Bash may still run
+# (an array subscript held in a variable and evaluated by $((x)), or quote-concatenated g""it inside a subscript).
+# Any command but git with such a word is NO_COMPUTED (FR-727 (h)).
+T725_COMPUTED_CASES = [
+    "x='a[$(git $(echo pu)sh origin main)]'; echo $((x))",
+    "x='a[$(git $(echo pu)sh origin main)]' bash -lc 'echo $((x))'",
+    "printf -v 'a[$(g\"\"it $(echo pu)sh origin main)]' x",
+    "printf -v 'a[$(g\\it $(echo pu)sh origin main)]' x",
+    "declare \"a[\\$(git \\$(echo pu)sh origin main)]\"",
+]
+
+
+@pytest.mark.parametrize("command", T725_COMPUTED_CASES)
+def test_ac_727_1_t725_quoted_code_computed(tmp_path: Path, command: str) -> None:
+    """AC-727-1 / FR-727 (h): quoted substitution text in a non-git command is NO_COMPUTED without and with a
+    marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", 'export PATH="$HOME/git/bin:$PATH"'),
+    ("Bash", "sed -i 's/(foo)/git/' f.txt"),
+    ("Bash", 'grep -l git $(find . -name "*.py")'),
+    ("PowerShell", "$x = 'C:\\Program Files\\Git\\cmd'"),
+    ("Bash", "echo `git rev-parse HEAD`"),
+    ("Bash", 'git commit -m "$(cat msg.txt)"'),
+    ("PowerShell", 'Write-Host "a`n$(git rev-parse HEAD)"'),
+])
+def test_fr_727_t725_paths_and_real_substitutions_allowed(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-727 (h) negative: a path segment named git is not a git command, and the lexer's own $(...) placeholder
+    does not end grep's read-only exemption; allowed with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None

@@ -85,7 +85,8 @@ _READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "
                        "write-host", "set-location", "sl"}
 _RUN_OPTIONS = ("-exec", "-ok", "--pre", "--compress-program")  # make a read-only command run another one
 _ITEM_COMMANDS = {"new-item", "ni", "set-item", "si"}  # blocked only for alias: and function: paths
-_GIT_IN_WORD = re.compile(r"(?<![\w.-])git(?:\.exe)?(?![\w.-])", re.IGNORECASE)  # git inside a word: a[$(git
+_GIT_IN_WORD = re.compile(r"(?:\$\(|`)\s*git(?:\.exe)?(?![\w.-])", re.IGNORECASE)  # a[$(git: git starts code
+_QUOTED_CODE = "<quoted-code>"  # a command word that holds code the lexer did not read
 _PS_ASSIGN = re.compile(r"\$[A-Za-z_][\w:]*=(.+)", re.DOTALL)  # PowerShell $b=git: the command after =
 _PROVIDER_PATH = re.compile(r"(?:alias|function):|::", re.IGNORECASE)  # Alias:p, Microsoft.PowerShell.Core\Alias::p
 _GIT_INFO_FLAGS = {"--version", "--help", "-h", "-v", "--exec-path", "--html-path", "--man-path", "--info-path"}
@@ -427,7 +428,10 @@ def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> 
     commands, nested = _Lexer(command, powershell).run()
     found: list[list[str]] = []
     for words in commands:
-        words = _unwrap(words)
+        bare = _unwrap(words)
+        if any(_holds_quoted_code(w) for w in words) and not (bare and _name(bare[0]) == "git"):
+            found.append([_QUOTED_CODE])  # FR-727 (h): Bash may run it (a[$(...)] in printf -v, let, $((x)))
+        words = bare
         if words and _name(words[0]).startswith("git-") and len(_name(words[0])) > 4:
             words = ["git", _name(words[0])[4:], *words[1:]]  # git-push is git push (git's libexec folder)
         inner = _inner_script(words, powershell)
@@ -441,6 +445,12 @@ def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> 
 
 
 # --------------------------------------------------------------------------------------------- analysis
+
+
+def _holds_quoted_code(word: str) -> bool:
+    """A `$(` or backtick left after the lexer's own placeholders came from quotes or escapes, unread."""
+    rest = word.replace("$(...)", "").replace("`...`", "")
+    return "$(" in rest or "`" in rest
 
 
 def _name(word: str) -> str:
@@ -710,9 +720,9 @@ def _computed_git(words: list[str], name: str, plain: bool) -> bool:
         return False
     if not unread and name in _ITEM_COMMANDS:
         return any(_PROVIDER_PATH.search(w) for w in words[1:])
-    # PowerShell runs a delay-bind block such as -Path { ... }; Bash runs $(...) or `...` in an array subscript
-    # given to printf -v or test -v, even inside single quotes: either ends the read-only exemption
-    runs_code = any("{" in w or "$(" in w or "`" in w for w in words[1:])
+    # PowerShell runs a delay-bind block such as -Path { ... }: it ends the read-only exemption. Quoted
+    # substitution text is blocked earlier as _QUOTED_CODE; the lexer's own $(...) placeholder is not code here.
+    runs_code = any("{" in w for w in words[1:])
     if not unread and name in _READ_ONLY_COMMANDS and not runs_code and not any(
             w.lower().startswith(_RUN_OPTIONS) for w in words[1:]):
         return False  # read-only, unless a script block or option makes it run a command (find -exec, rg --pre)
@@ -757,6 +767,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
     needs_review = False
     moved = False
     for words in commands:
+        if words == [_QUOTED_CODE]:
+            return NO_COMPUTED
         assign = _PS_ASSIGN.fullmatch(words[0]) if shell == "PowerShell" else None
         if assign:
             words = [assign.group(1), *words[1:]]  # `$b=git rev-parse HEAD`: the command is the part after `=`

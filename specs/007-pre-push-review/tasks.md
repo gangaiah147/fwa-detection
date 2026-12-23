@@ -25,6 +25,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T722 Fix twelfth-review P1s: env long options match by prefix (--split-str=); FR-727 (h) blocks any non-git command with a git word in a non-plain command unless it is read-only (try {}, ., Invoke-Command, %, Start-Process); New-Item/Set-Item only for alias:/function: paths; NO_ALONE message and AC rows updated; computed command names named in section 9 (FR-727, FR-728)
 - [~] T723 Fix thirteenth-review P1s: a read-only command with a `{` script block loses its exemption, `where` and `sort` dropped from the list; New-Item/Set-Item caught for provider-qualified `::` alias paths; PowerShell `$b = git ...` read as a git command; quickstart FR-728 summary (FR-727, FR-728)
 - [~] T724 Fix fourteenth-review P1: a word holding `$(` or a backtick ends the read-only exemption (Bash `printf -v`/`test -v` array subscripts); `git` matched inside a word (`let`, `declare`, `unset`, `read`); PowerShell `$b=git ...` read as a git command; expression-built New-Item paths named in section 9 (FR-727)
+- [~] T725 Fix fifteenth-review P1s: any non-git command (assignments included) with quoted substitution text left after the lexer's placeholders is blocked (subscript held in a variable, `g""it` inside a subscript); in-word git match narrowed to code starts and the lexer's `$(...)` placeholder no longer ends the read-only exemption (FR-727)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -33,5 +34,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720, T721, T722, T723, T724 |
+| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720, T721, T722, T723, T724, T725 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |
