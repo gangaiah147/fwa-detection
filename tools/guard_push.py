@@ -72,7 +72,10 @@ _PLAIN = re.compile(r"[A-Za-z0-9 \t\r\n\-_./:=+'\";&|>]*")
 _PUSH_WORD = re.compile(r"(?<![\w./-])push(?![\w./-])", re.IGNORECASE | re.ASCII)
 _GH_WORD = re.compile(r"(?<![\w./-])gh(?![\w-])", re.IGNORECASE | re.ASCII)
 _MAIN_WORD = re.compile(r"(?<![\w-])main(?![\w-])", re.IGNORECASE | re.ASCII)
-_FEEDERS = re.compile(r"xargs|GIT_CONFIG", re.IGNORECASE)  # can feed a push its destinations or config
+_FEEDERS = re.compile(r"xargs|GIT_CONFIG|GIT_DIR|GIT_WORK_TREE", re.IGNORECASE)  # feed a push refs, config or repo
+_PUSH_PLUMBING = {"send-pack", "http-push"}  # FR-727 (f), plus any remote-* helper
+_READ_ONLY_GIT = {"status", "log", "diff", "show"}  # FR-728: may share a line with a push
+_REPO_OPTIONS = ("-C", "--git-dir", "--work-tree")
 _CONFIG_OPTION = re.compile(r"(?<![\w-])(?:-c|--config-env)(?![\w-])")
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -86,6 +89,11 @@ NO_PLAIN = ("Blocked: a command that mentions git push or gh merge must use plai
             "exactly: letters, digits, spaces, quotes, - _ . / : = + and ; & | > only; no xargs, git -c or hidden "
             "git push words (spec 007, FR-727). Run git push as its own plain command. For a commit message that "
             "mentions push, write it to a file and use git commit -F <file>.")
+NO_ALONE = ("Blocked: run git push as its own command, from the repo's folder (only git status, log, diff or show may "
+            "share the line), with no -C, --git-dir or --work-tree. Earlier parts of the same command can change the "
+            "branch, repo, config or aliases the push uses (spec 007, FR-728).")
+NO_MAIN_WORD = ("Blocked: this command pushes and also names main, so the guard treats it as a push to main "
+                "(spec 007, FR-727 d). Run git push as its own command, without main in it.")
 
 
 class _Unparsable(ValueError):
@@ -583,6 +591,8 @@ def _hidden_push_or_merge(words: list[str]) -> bool:
         tail = words[1:]
     else:
         tail = words
+        if any(part.lower() == "push" for word in words for part in re.split(r"[\s=]+", word)):
+            return True  # FR-727 (e): an alias such as `p push ...` defined earlier in the same command
     tokens: set[str] = set()
     for word in tail:
         parts = [_name(part) for part in re.split(r"[\s=]+", word) if part]
@@ -591,6 +601,16 @@ def _hidden_push_or_merge(words: list[str]) -> bool:
         tokens.update(parts)
     has_merge = any("merge" in token for token in tokens)
     return ("git" in tokens and "push" in tokens) or ("gh" in tokens and has_merge)
+
+
+def _moves_repo(words: list[str]) -> bool:
+    """FR-728: a git -C, --git-dir or --work-tree option points the push at another repo or work tree."""
+    for option in words[1:]:
+        if not option.startswith("-"):
+            return False
+        if option in _REPO_OPTIONS or option.startswith(("--git-dir=", "--work-tree=")):
+            return True
+    return False
 
 
 def check(command: str, head_sha: str | None, root: Path, current_branch: str | None = None,
@@ -609,6 +629,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return NO_MAIN
         return None
     needs_review = False
+    shares_line = False  # FR-728: another command that could change what the push uses
+    moved = False
     for words in commands:
         name = _name(words[0])
         if name == "gh" and _gh_blocked(words):
@@ -616,19 +638,30 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if strict and _hidden_push_or_merge(words):
             return NO_PLAIN
         if name != "git":
+            shares_line = True
             continue
         sub, args, suspect = _git_subcommand(words)
+        if sub is not None and (sub in _PUSH_PLUMBING or sub.startswith("remote-")):
+            return NO_PLAIN  # FR-727 (f): low-level push commands, blocked in any mode
+        if strict and sub == "config":
+            return NO_PLAIN  # FR-727 (f): config in the same command can change what a push sends
         if suspect:
             verdict = _suspect_verdict(words, sub)
         elif sub == "push":
             verdict = _push_verdict(args, current_branch)
         else:
+            shares_line = shares_line or sub not in _READ_ONLY_GIT
             continue
         if verdict == "main":
             return NO_MAIN
-        needs_review = needs_review or verdict == "push"
+        if verdict == "push":
+            shares_line = shares_line or needs_review  # a second real push shares the line too
+            needs_review = True
+            moved = moved or _moves_repo(words)
+    if needs_review and (shares_line or moved):
+        return NO_ALONE
     if needs_review and _MAIN_WORD.search(command.translate(_NORMALIZE)):
-        return NO_MAIN  # FR-727 (d): a push whose text names main anywhere counts as a push to main
+        return NO_MAIN_WORD  # FR-727 (d): a push whose text names main anywhere counts as a push to main
     if needs_review and not _reviewed(root, head_sha):
         return NEED_REVIEW
     return None
