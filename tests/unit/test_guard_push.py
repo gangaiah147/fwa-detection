@@ -21,6 +21,13 @@ the T720 -EncodedCommand and PowerShell computed-git cases moved from NO_PLAIN t
 blocks ordinary commands that mention git; repo options after another option's value, --exec-path=<dir>,
 `./git` and `git.bat` are NO_ALONE; env -S inside a short cluster is read as a script.
 
+T722 (FR-727 (h) rewritten, FR-728, AC-727-1 and AC-728-1 updated): in a command that is not plain, any non-git
+command whose words hold a `git` token (ignoring `{}()` around it) is NO_COMPUTED unless it is read-only, or is
+New-Item/Set-Item with no alias: or function: path (so try {}, ., Invoke-Command, %, Start-Process are blocked and
+`New-Item -ItemType Directory -Path C:\\src\\git` is allowed); env long options match by unambiguous prefix
+(`--split-str=`, `--s=`); the NO_ALONE message names --exec-path and ./git. No earlier test changed outcome; the
+T721 "mentions git" docstrings now state the read-only rule.
+
 Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
 wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
 
@@ -2360,8 +2367,9 @@ T721_BASH_COMPUTED = [
     "/usr/lib/git-core/gi?-push origin main",  # a command name with a glob character
 ]
 
-# FR-727 (h) narrowed in T721: an ordinary command that mentions git, and is not an alias or function definer and
-# has no unread script word, is not blocked. Allowed with no marker, through both shells.
+# FR-727 (h) narrowed in T721 and rewritten in T722: an ordinary command that mentions git is not blocked when it
+# is plain, is git itself, or is a read-only command (grep, ls, echo) with no unread script word. Allowed with no
+# marker, through both shells.
 T721_MENTIONS_GIT_ALLOWED = [
     "grep -rn git tools/*.py",
     "ls ~/.config/git",
@@ -2492,16 +2500,16 @@ def test_fr_727_t721_computed_git_command_blocked(tmp_path: Path, tool: str, com
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", T721_MENTIONS_GIT_ALLOWED)
 def test_fr_727_t721_command_mentioning_git_allowed(tmp_path: Path, command: str, tool: str) -> None:
-    """FR-727 (h) negative (narrowed in T721): grep or ls with a git argument, echo of a git substitution and
-    `git log --oneline -5` are not alias definers and hold no unread script word, so they are allowed with no
-    marker through both shells."""
+    """FR-727 (h) negative (narrowed in T721, rewritten in T722): grep, ls and echo are read-only commands, so a git
+    argument or a git substitution does not block them even when the command is not plain, and
+    `git log --oneline -5` is git itself; all are allowed with no marker through both shells."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
     assert guard(tmp_path, command, tool=tool) == 0
 
 
 def test_fr_727_t721_powershell_get_command_git_allowed(tmp_path: Path) -> None:
-    """FR-727 (h) negative: PowerShell `(Get-Command git).Source` is not an alias definer: allowed with no
-    marker."""
+    """FR-727 (h) negative: PowerShell `(Get-Command git).Source`. Get-Command is in the read-only list (T722), so
+    its git word does not block it: allowed with no marker."""
     command = "(Get-Command git).Source"
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
     assert guard(tmp_path, command, tool="PowerShell") == 0
@@ -2523,3 +2531,144 @@ def test_fr_727_t721_no_computed_message_differs_and_cites_g_h() -> None:
     assert guard_push.NO_COMPUTED != guard_push.NO_PLAIN
     assert "FR-727" in guard_push.NO_COMPUTED
     assert "g and h" in guard_push.NO_COMPUTED
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T722: env long options match by unambiguous prefix; FR-727 (h) blocks any non-git command with a git word in a
+# command that is not plain, unless it is read-only or New-Item/Set-Item without an alias: or function: path;
+# NO_ALONE names --exec-path and ./git (FR-727, FR-728)
+# ---------------------------------------------------------------------------------------------------------------
+
+# FR-727: "long options match by any unambiguous prefix, as GNU env's getopt_long does, so --split-str=s and --s=s
+# are --split-string" (and --un is --unset, whose value is skipped). The script is a push to main: NO_MAIN with no
+# marker, through both shells (AC-727-1 lists `env --split-str='git push origin main'`).
+T722_ENV_PREFIX_TO_MAIN = [
+    "env --split-str='git push origin main'",
+    "env --split='git push origin main'",
+    "env --s='git push origin main'",
+    "env --un X --split-s 'git push origin main'",
+]
+
+# FR-727 (h) rewritten in T722: "any other command whose words hold git as a token (ignoring {, }, ( and ) around
+# it), such as try { git (...) }, . git (...), Invoke-Command { git (...) }, % { git (...) } or Start-Process git
+# (...), unless the command is a read-only one ... or is New-Item/Set-Item (ni/si) with no alias: or function:
+# path". PowerShell, NO_COMPUTED without and with a marker.
+T722_POWERSHELL_LAUNCHERS = [
+    'try { git ("pu"+"sh") origin main } catch {}',
+    '. git ("pu"+"sh") origin main',
+    'Invoke-Command { git ("pu"+"sh") origin main }',
+    'icm -ScriptBlock { git ("pu"+"sh") origin main }',
+    '1 | % { git ("pu"+"sh") origin main }',
+    "Start-Process -Wait -NoNewWindow git (\"pu\"+\"sh\"),'origin','main'",
+    "New-Item -Path alias:p -Value git; p ('pu'+'sh') origin main",
+]
+
+# FR-727 (h) negative: read-only commands (grep, ls, echo, Get-Command, Select-String, Get-ChildItem), New-Item
+# with no alias: or function: path, and env with no git word. Allowed with no marker.
+T722_ALLOWED_BOTH = [
+    "grep -rn git tools/*.py",
+    "ls ~/.config/git",
+    'echo "$(git --version)"',
+    "echo $(git rev-parse HEAD)",
+]
+T722_ALLOWED_POWERSHELL = [
+    "(Get-Command git).Source",
+    "Select-String -Path *.py -Pattern git",
+    "New-Item -ItemType Directory -Path C:\\src\\git",
+    "Get-ChildItem C:\\src\\git",
+]
+T722_ALLOWED_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T722_ALLOWED_BOTH]
+                      + [("PowerShell", c) for c in T722_ALLOWED_POWERSHELL]
+                      + [("Bash", "env FOO=1 python x.py")])
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T722_ENV_PREFIX_TO_MAIN)
+def test_ac_727_1_t722_env_long_option_prefix_is_main(tmp_path: Path, command: str, tool: str,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 (updated in T722) / FR-727: env long options match by unambiguous prefix, so `--split-str=`,
+    `--split=`, `--s=` and `--split-s` (after `--un X`, a prefix of --unset whose value is skipped) are read as
+    --split-string and the script `git push origin main` is a push to main: NO_MAIN with no marker; main() exits
+    2 with NO_MAIN on stderr, through Bash and PowerShell."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_728_t722_env_long_option_prefix_feature_not_alone(tmp_path: Path, tool: str,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-728 / FR-727 (T722): `env --s='git push origin feature'` is env --split-string (prefix match), a wrapped
+    feature push, so it is NO_ALONE even with a marker; main() exits 2 with NO_ALONE on stderr."""
+    command = "env --s='git push origin feature'"
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_ALONE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", T722_POWERSHELL_LAUNCHERS)
+def test_ac_727_1_t722_powershell_launcher_with_git_word_computed(tmp_path: Path, command: str,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 (updated in T722) / FR-727 (h): PowerShell try {}, dot-sourcing, Invoke-Command/icm, % (ForEach),
+    Start-Process and `New-Item -Path alias:p -Value git` each run a git command the guard can't read, in a
+    command that is not plain: NO_COMPUTED without and with a marker; main() exits 2 with NO_COMPUTED on
+    stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_COMPUTED in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T722_ALLOWED_CASES)
+def test_fr_727_t722_read_only_or_item_command_with_git_word_allowed(tmp_path: Path, tool: str,
+                                                                     command: str) -> None:
+    """FR-727 (h) negative (T722): grep, ls and echo (with a git substitution), PowerShell Get-Command,
+    Select-String, Get-ChildItem, `New-Item -ItemType Directory -Path C:\\src\\git` (no alias: or function: path)
+    and Bash `env FOO=1 python x.py` (no git word) are allowed with no marker; main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_727_t722_alias_definer_alone_plain_allowed(tmp_path: Path, tool: str) -> None:
+    """FR-727 (h) applies only "in a command that is not plain". `New-Item -Path alias:p -Value git` on its own is
+    plain and has no push word, so it is allowed with no marker. Setting an alias beforehand and pushing in a
+    later command is out of scope (spec section 9: "state set up before the command (git aliases, ... shell
+    functions)")."""
+    command = "New-Item -Path alias:p -Value git"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_728_t722_no_alone_message_names_exec_path_and_dot_git() -> None:
+    """FR-728 (T722): the NO_ALONE message names --exec-path and ./git, the forms T721 added to the rule."""
+    assert "--exec-path" in guard_push.NO_ALONE
+    assert "./git" in guard_push.NO_ALONE
+
+# T722: a read-only command loses its exemption when an option makes it run another command (FR-727 (h)).
+T722_RUN_OPTION_CASES = [
+    ("Bash", "find . -maxdepth 0 -exec git $(printf pu)sh origin main \\;"),
+    ("Bash", "find . -maxdepth 0 -execdir git $(printf pu)sh origin main \\;"),
+    ("Bash", "find . -maxdepth 0 -okdir git $(printf pu)sh origin main \\;"),
+    ("PowerShell", "find . -maxdepth 0 -exec git (\"pu\"+\"sh\") origin main ';'"),
+    ("Bash", "rg --pre git $(printf pu)sh x"),
+    ("Bash", "sort --compress-program=git $(printf pu)sh x"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), T722_RUN_OPTION_CASES)
+def test_fr_727_t722_read_only_command_with_run_option_computed(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-727 (h): find -exec/-execdir/-okdir, rg --pre and sort --compress-program run another command, so the
+    read-only exemption does not apply: NO_COMPUTED without and with a marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_COMPUTED
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_fr_727_t722_find_without_run_option_still_allowed(tmp_path: Path, tool: str) -> None:
+    """FR-727 (h) negative: find with no run option stays read-only."""
+    assert guard_push.check("find . -name '*.py' -path '*git*'", HEAD_SHA, tmp_path, FEATURE_BRANCH,
+                            shell=tool) is None

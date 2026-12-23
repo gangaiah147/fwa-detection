@@ -77,8 +77,14 @@ _PUSH_PLUMBING = {"send-pack", "http-push"}  # FR-727 (f), plus any remote-* hel
 _DASHED_PUSH = re.compile(r"git-(?:http-)?push", re.IGNORECASE)  # git-push in git's libexec folder
 _GLOB_CHARS = "*?[{"
 _ENCODED_FLAG = "-encodedcommand"  # pwsh -EncodedCommand and its prefixes, such as -e, -enc
-_ALIAS_DEFINERS = {"alias", "set-alias", "new-alias", "sal", "nal", "function", "doskey", "set-item", "new-item",
-                   "si", "ni"}  # FR-727 (h): can make another name run git
+# FR-727 (h): in a command that is not plain, these may carry a git word; any other command with one is blocked
+_READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "dir", "cat", "type", "head", "tail",
+                       "wc", "find", "test", "[", "which", "where", "whereis", "file", "stat", "sort", "uniq", "cut",
+                       "mkdir", "md", "cd", "select-string", "sls", "get-command", "gcm", "get-childitem", "gci",
+                       "get-content", "gc", "get-item", "gi", "test-path", "resolve-path", "write-output",
+                       "write-host", "set-location", "sl"}
+_RUN_OPTIONS = ("-exec", "-ok", "--pre", "--compress-program")  # make a read-only command run another one
+_ITEM_COMMANDS = {"new-item", "ni", "set-item", "si"}  # blocked only for alias: and function: paths
 _GIT_INFO_FLAGS = {"--version", "--help", "-h", "-v", "--exec-path", "--html-path", "--man-path", "--info-path"}
 _LITERAL_SUB = re.compile(r"[a-z0-9][a-z0-9-]*")
 _DASHES = "-\u2013\u2014\u2015"  # PowerShell also reads en, em and horizontal-bar dashes as a parameter dash
@@ -99,7 +105,8 @@ NO_PLAIN = ("Blocked: a command that mentions git push or gh merge must use plai
             "mentions push, write it to a file and use git commit -F <file>. Keep PR titles plain and use "
             "--body-file for the body.")
 NO_ALONE = ("Blocked: run git push as the only command on the line, starting with git, from the repo's folder: no "
-            "other command, wrapper or variable assignment, and no -C, --git-dir or --work-tree. Other parts of the "
+            "other command, wrapper or variable assignment; start with git, git.exe or an absolute path to git (not "
+            "./git or git.bat); no -C, --git-dir, --work-tree or --exec-path. Other parts of the "
             "same command can change the branch, repo, config or aliases the push uses (spec 007, FR-728).")
 NO_COMPUTED = ("Blocked: this command builds a git command the guard can't read: an alias or function for git, a "
                "computed git subcommand, a glob in a command name, or encoded text (spec 007, FR-727 g and h). "
@@ -471,13 +478,13 @@ def _env_split_string(words: list[str]) -> str | None:
         if skip:  # the value of -u NAME or -C DIR
             skip = False
             continue
-        if word in ("--unset", "--chdir"):
-            skip = True
+        name, eq, value = word.partition("=")
+        if word.startswith("--") and len(name) > 2:  # getopt_long accepts any unambiguous prefix
+            if "--split-string".startswith(name):
+                return " ".join(([value] if eq else []) + words[k + 1:])
+            if not eq and any(option.startswith(name) for option in ("--unset", "--chdir")):
+                skip = True  # the value is the next word
             continue
-        if word == "--split-string":
-            return " ".join(words[k + 1:])
-        if word.startswith("--split-string="):
-            return " ".join([word.split("=", 1)[1], *words[k + 1:]])
         if word.startswith("-") and not word.startswith("--"):
             letters = word[1:]  # a short cluster such as -vS or -iu NAME: scan its letters like getopt
             for at, letter in enumerate(letters):
@@ -683,7 +690,7 @@ def _hidden_push_or_merge(words: list[str]) -> bool:
 
 
 def _moves_repo(words: list[str]) -> bool:
-    """FR-728: a git -C, --git-dir or --work-tree option points the push at another repo or work tree."""
+    """FR-728: a git -C, --git-dir, --work-tree or --exec-path option points the push at another repo or helpers."""
     i = 1
     while i < len(words) and words[i].startswith("-"):
         option = words[i]
@@ -691,6 +698,19 @@ def _moves_repo(words: list[str]) -> bool:
             return True
         i += 2 if option in _GIT_OPTS_WITH_VALUE else 1
     return False
+
+
+def _computed_git(words: list[str], name: str, plain: bool) -> bool:
+    """FR-727 (h): a non-git command that carries a git word the guard can't follow (try {...}, ., Start-Process)."""
+    unread = any(c.isspace() for c in words[0])  # a script the guard did not read, such as env -vS's
+    if not (unread or not plain):
+        return False
+    if not unread and name in _ITEM_COMMANDS:
+        return any(w.lower().startswith(("alias:", "function:")) for w in words[1:])
+    if not unread and name in _READ_ONLY_COMMANDS and not any(
+            w.lower().startswith(_RUN_OPTIONS) for w in words[1:]):
+        return False  # read-only, unless an option makes it run a command (find -exec, rg --pre)
+    return any(_name(tok.strip("{}()")) == "git" for word in words for tok in _tokens(word))
 
 
 def _alone(command: str, powershell: bool) -> bool:
@@ -740,10 +760,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if strict and _hidden_push_or_merge(words):
             return NO_PLAIN
         if name != "git":
-            unread = any(c.isspace() for c in words[0])  # a script the guard did not read, such as env -vS's
-            if (unread or (not plain and name in _ALIAS_DEFINERS)) and any(
-                    _name(tok) == "git" for word in words for tok in _tokens(word)):
-                return NO_COMPUTED  # FR-727 (h): `Set-Alias p git; p (...)` builds a git command
+            if _computed_git(words, name, plain):
+                return NO_COMPUTED  # FR-727 (h): a launcher, script block or alias runs git the guard can't read
             continue
         sub, args, suspect = _git_subcommand(words)
         info_only = len(words) > 1 and all(w.split("=", 1)[0] in _GIT_INFO_FLAGS for w in words[1:])
