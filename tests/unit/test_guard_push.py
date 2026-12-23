@@ -9,6 +9,13 @@ log, diff, show or a dry-run push may share the line; no -C, --git-dir or --work
 needed only a marker before are now NO_ALONE; rule (d) has its own message NO_MAIN_WORD. Tests whose outcome
 changed say so.
 
+T720 (FR-723, FR-727 (g), (h), FR-728 rewritten, AC-727-1 and AC-728-1 updated): a real push must be the only
+simple command on the line, with first word `git` and no wrapper, assignment or substitution, so a push that shares
+the line even with read-only git (git status, git log, a dry-run push) or runs under env, command, sudo, eval or
+pwsh -Command is now NO_ALONE with a marker; a wrapped push to main stays NO_MAIN. `--receive-pack`/`--exec` count
+as main on a dry run, `env -S` is read as a script, `git-<sub>` as `git <sub>`, decoded push words turn on strict
+mode, and -EncodedCommand and computed git commands are NO_PLAIN. Tests whose outcome changed say so.
+
 Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
 wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
 
@@ -21,6 +28,7 @@ written to tmp_path. Branch names and shas are synthetic.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -326,10 +334,9 @@ def test_ac_724_1_push_with_marker_allowed(tmp_path: Path, tool: str) -> None:
 
 
 # T719: `true & git push origin feat` moved to T719_CHAINED_WAS_MARKER_GATED (FR-728: NO_ALONE even with a marker).
-WRAPPED_FEATURE_PUSHES = ["env FOO=1 git push origin feat", "command git push origin feat",
-                          "GIT push origin feat", 'pwsh -Command "git push origin feat"',
-                          'eval "git push origin feat"',
-                          "git push --signed origin feat"]
+# T720: `env FOO=1 git push`, `command git push`, `pwsh -Command "git push ..."` and `eval "git push ..."` moved to
+# T720_WAS_ALLOWED_NOW_NOT_ALONE (FR-728: a real push runs with no wrapper, so NO_ALONE even with a marker).
+WRAPPED_FEATURE_PUSHES = ["GIT push origin feat", "git push --signed origin feat"]
 
 # FR-727: these wrapped feature pushes were marker-gated before; now they are NO_PLAIN even with a marker.
 # `bash -c` has the separate word `-c` (rule (b)); `(`, `)` and `$` are not plain (rule (a)).
@@ -340,8 +347,8 @@ WRAPPED_FEATURE_PUSHES_NOT_PLAIN = ["bash -c 'git push origin feat'", "(git push
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", WRAPPED_FEATURE_PUSHES)
 def test_fr_724_wrapped_feature_push_needs_marker(tmp_path: Path, command: str, tool: str) -> None:
-    """FR-722 / FR-724: a non-main push inside a plain wrapper or compound form is blocked without a marker and
-    allowed with one."""
+    """FR-722 / FR-724: a lone non-main push written as `GIT` or with `--signed` is blocked without a marker and
+    allowed with one. (Wrapped forms are NO_ALONE since T720, FR-728.)"""
     assert guard(tmp_path, command, tool=tool) == 2
     write_marker(tmp_path)
     assert guard(tmp_path, command, tool=tool) == 0
@@ -380,10 +387,12 @@ def test_fr_724_corrupt_marker_blocked(tmp_path: Path) -> None:
 
 
 # T719: `git add . && git commit -m x && git push` moved to T719_CHAINED_WAS_MARKER_GATED (FR-728: NO_ALONE).
-@pytest.mark.parametrize("command", ["git push", "git push origin", "git status && git push"])
+# T720: `git status && git push` moved to T720_WAS_ALLOWED_NOW_NOT_ALONE (FR-728 rewritten: the push must be the
+# only simple command on the line, read-only git included).
+@pytest.mark.parametrize("command", ["git push", "git push origin"])
 def test_fr_724_other_push_forms_need_marker(tmp_path: Path, command: str) -> None:
-    """FR-722 / FR-724 / FR-728: bare git push forms, and a push chained only after read-only `git status`, on a
-    feature branch are blocked without a marker and allowed with one."""
+    """FR-722 / FR-724: bare git push forms on a feature branch are blocked without a marker and allowed with
+    one."""
     assert guard(tmp_path, command) == 2
     write_marker(tmp_path)
     assert guard(tmp_path, command) == 0
@@ -923,10 +932,10 @@ T713_BOTH_TO_MAIN = [
     "git --bogus-opt push origin main",
 ]
 
-# `git $'pu\x73h'` and `git $x` do not hold `push` as a word after normalizing, so they are not in strict mode
-# (FR-727) and the lexer still reads them as a push to main (FR-722).
+# `git $x` does not hold `push` as a word, so it is not in strict mode (FR-727) and the lexer reads a `$`
+# subcommand as a push to main (FR-722). T720: `git $'pu\x73h' origin main` moved to T720_BASH_NOT_PLAIN: strict
+# mode now also turns on when a word decodes to push, and `$` is not plain, so it is NO_PLAIN (FR-727).
 T713_BASH_TO_MAIN = [
-    "git $'pu\\x73h' origin main",
     "git $x origin main",
 ]
 
@@ -1549,11 +1558,13 @@ def test_fr_727_t718_powershell_herestring_message_mentioning_push_blocked(tmp_p
 # ---------------------------------------------------------------------------------------------------------------
 
 
-# T719: AC-727-1 (updated) allows `git status && git push -u origin feature`; the chained
+# T719: AC-727-1 (as updated in T719) allowed `git status && git push -u origin feature`; the chained
 # `git add . && git commit -m "x" && git push -u origin feature` is NO_ALONE under FR-728 (T719_AC_728_1_NOT_ALONE).
+# T720: AC-727-1 (updated again) allows `git push -u origin feature` on its own; `git status && git push -u origin
+# feature` moved to T720_WAS_ALLOWED_NOW_NOT_ALONE (FR-728 rewritten: no other command, read-only git included).
 T718_AC_727_1_ALLOWED = [
     "git push origin feature 2>&1",
-    "git status && git push -u origin feature",
+    "git push -u origin feature",
 ]
 
 T718_AC_727_1_NOT_PLAIN = [
@@ -1590,9 +1601,9 @@ T718_CONFIG_AND_EXEC_NOT_PLAIN = [
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", T718_AC_727_1_ALLOWED)
 def test_ac_727_1_t718_plain_feature_push_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
-    """AC-727-1 (updated in T719): `git push origin feature 2>&1` and `git status && git push -u origin feature`
-    are plain syntax and the push is alone apart from read-only `git status`; from a feature branch with a marker check() returns None and main() exits 0, through
-    Bash and PowerShell."""
+    """AC-727-1 (updated in T720): `git push origin feature 2>&1` and `git push -u origin feature` are plain
+    syntax and the push is the only command; from a feature branch with a marker check() returns None and main()
+    exits 0, through Bash and PowerShell."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
     assert guard(tmp_path, command, tool=tool) == 0
@@ -1634,8 +1645,10 @@ def test_ac_727_1_t718_push_then_main_word_is_blocked(tmp_path: Path, tool: str,
 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
+# T720: `git push origin feat && git log main-backup` moved to T720_WAS_ALLOWED_NOW_NOT_ALONE (FR-728: the push
+# shares the line); the `main-backup` edge is now `git push -o main-backup origin feat` (a lone push).
 @pytest.mark.parametrize("command", ["git push --dry-run origin feat; echo main",
-                                     "git push origin feat && git log main-backup"])
+                                     "git push -o main-backup origin feat"])
 def test_fr_727_t718_main_rule_edges_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
     """FR-727 (d) negative: rule (d) applies only to a push that is not a dry run, and only to `main` as a word
     (`main-backup` is a longer name); from a feature branch with a marker check() returns None."""
@@ -1782,13 +1795,13 @@ T719_PUSH_PLUMBING = [
     "git remote-https origin x",
 ]
 
-# AC-728-1 allowed with a marker: the push shares the line only with read-only git commands or dry-run pushes.
+# AC-728-1 (updated in T720) allowed with a marker: the push is the only simple command on the line, or is a dry
+# run. The read-only chains allowed in T719 (`git status && git push ...`, a dry-run push then a real push,
+# `git log -1; git push ...`, `git diff && git show && git push ...`) moved to T720_WAS_ALLOWED_NOW_NOT_ALONE.
 T719_AC_728_1_ALLOWED = [
-    "git status && git push origin feature",
-    "git push --dry-run origin feature && git push origin feature",
+    "git push origin feature",
+    "git push origin feature 2>&1",
     "git -C repo push --dry-run",
-    "git log -1; git push origin feature",
-    "git diff && git show && git push origin feature",
 ]
 
 # AC-728-1 blocked with NO_ALONE even with a marker, through both shells.
@@ -1811,13 +1824,12 @@ T719_CHAINED_WAS_MARKER_GATED = [
     "git add . && git commit -m x && git push",
 ]
 
-# FR-727 (d): a lone push (nothing else on the line but read-only git) whose text names main, while its
-# destination is not main. `-o` and `--push-option` take a separate value, so `main` is not a refspec.
+# FR-727 (d): a lone push whose text names main, while its destination is not main. `-o` and `--push-option` take
+# a separate value, so `main` is not a refspec. T720: `git log main; git push ...` and `git push ... && git status
+# main` moved to T720_WAS_ALLOWED_NOW_NOT_ALONE: the push shares the line, so FR-728 (NO_ALONE) decides first.
 T719_MAIN_WORD = [
     "git push -o main origin feature",
     "git push --push-option main origin feature",
-    "git log main; git push origin feature",
-    "git push origin feature && git status main",
 ]
 
 
@@ -1866,9 +1878,9 @@ def test_fr_727_t719_git_config_alone_allowed(tmp_path: Path, tool: str) -> None
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 @pytest.mark.parametrize("command", T719_AC_728_1_ALLOWED)
 def test_ac_728_1_t719_push_with_read_only_git_allowed(tmp_path: Path, command: str, tool: str) -> None:
-    """AC-728-1: with a marker, a push that shares the line only with `git status`, `git log`, `git diff`,
-    `git show` or a dry-run push, and `git -C repo push --dry-run`, are allowed through Bash and PowerShell;
-    check() returns None and main() exits 0."""
+    """AC-728-1 (updated in T720): with a marker, `git push origin feature`, `git push origin feature 2>&1` and
+    `git -C repo push --dry-run` are allowed through Bash and PowerShell; check() returns None and main() exits
+    0."""
     write_marker(tmp_path)
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
     assert guard(tmp_path, command, tool=tool) == 0
@@ -1876,9 +1888,10 @@ def test_ac_728_1_t719_push_with_read_only_git_allowed(tmp_path: Path, command: 
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 def test_ac_728_1_t719_status_then_push_needs_marker(tmp_path: Path, tool: str) -> None:
-    """AC-728-1 / FR-724 negative: `git status && git push origin feature` with no marker is NEED_REVIEW (FR-728
-    does not replace the review gate) and main() exits 2."""
-    command = "git status && git push origin feature"
+    """AC-728-1 / FR-724 negative: a lone `git push origin feature` with no marker is NEED_REVIEW (FR-728 does not
+    replace the review gate) and main() exits 2. T720: was `git status && git push origin feature`, which is now
+    NO_ALONE without a marker (test_fr_728_t720_was_allowed_now_not_alone)."""
+    command = "git push origin feature"
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
     assert guard(tmp_path, command, tool=tool) == 2
 
@@ -1942,9 +1955,9 @@ def test_ac_728_1_t719_git_dir_env_not_plain(tmp_path: Path, tool: str) -> None:
 
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
 def test_fr_728_t719_two_real_pushes_not_alone(tmp_path: Path, tool: str) -> None:
-    """FR-728: "every other simple command in it shall be a read-only git status, git log, git diff, git show or
-    another dry-run push". A second real push is none of those, so `git push origin feature; git push origin
-    feature` is blocked with a marker (NO_ALONE)."""
+    """FR-728 (rewritten in T720): "the whole command shall be that one simple command". A second real push on
+    the line breaks that, so `git push origin feature; git push origin feature` is blocked with a marker
+    (NO_ALONE)."""
     write_marker(tmp_path)
     command = "git push origin feature; git push origin feature"
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
@@ -1954,7 +1967,7 @@ def test_fr_728_t719_two_real_pushes_not_alone(tmp_path: Path, tool: str) -> Non
 @pytest.mark.parametrize("command", T719_MAIN_WORD)
 def test_fr_727_t719_push_naming_main_is_main_word(tmp_path: Path, command: str, tool: str,
                                                    capsys: pytest.CaptureFixture[str]) -> None:
-    """FR-727 (d): a real push that is alone (or shares the line only with read-only git) and whose text names
+    """FR-727 (d): a real push that is alone and whose text names
     `main`, while its destination is a feature branch, counts as a push to main with its own message:
     NO_MAIN_WORD without and with a marker; main() exits 2 with NO_MAIN_WORD on stderr."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN_WORD
@@ -1997,3 +2010,263 @@ def test_fr_728_t719_guard_sh_exits_2_with_no_alone(tmp_path: Path) -> None:
     done = run_guard_sh(tmp_path, hook_json("git checkout - && git push origin HEAD", cwd=tmp_path))
     assert done.returncode == 2, done.stderr
     assert guard_push.NO_ALONE in done.stderr
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T720: a real push is the only simple command on the line, first word git, no wrapper, assignment or
+# substitution (FR-728 rewritten, AC-728-1 updated); env -S scripts, git-<sub> paths, --receive-pack/--exec, decoded
+# and glob push words, -EncodedCommand and computed git commands (FR-723, FR-727 (g), (h), AC-727-1 updated)
+# ---------------------------------------------------------------------------------------------------------------
+
+# Synthetic PowerShell script for the -EncodedCommand cases: UTF-16LE then base64, as pwsh expects.
+T720_ENCODED = base64.b64encode("git push origin main".encode("utf-16-le")).decode("ascii")
+
+# Outcomes T720 changed on purpose: allowed with a marker before (T718/T719 lists and FR-724 wrapper tests), now
+# NO_ALONE without and with a marker, because FR-728 says "the whole command shall be that one simple command,
+# with its first word `git` (no other command, no substitution, no wrapper ...)".
+T720_WAS_ALLOWED_NOW_NOT_ALONE = [
+    "env FOO=1 git push origin feat",
+    "command git push origin feat",
+    'pwsh -Command "git push origin feat"',
+    'eval "git push origin feat"',
+    "git status && git push",
+    "git status && git push -u origin feature",
+    "git status && git push origin feature",
+    "git push --dry-run origin feature && git push origin feature",
+    "git log -1; git push origin feature",
+    "git diff && git show && git push origin feature",
+    "git push origin feat && git log main-backup",
+    "git log main; git push origin feature",
+    "git push origin feature && git status main",
+]
+
+# New FR-728 / AC-728-1 cases: NO_ALONE without and with a marker, through both shells.
+T720_NOT_ALONE = [
+    "git log -1 X --output=.git/refs/heads/feature && git push origin feature",
+    "git log -1 X --output=.git/refs/heads/feature --format=tformat:abc && git push origin feature",
+    "HOME=../other git push",
+    "GIT_COMMON_DIR=../other/.git git push origin HEAD",
+    "XDG_CONFIG_HOME=x git push origin feature",
+    "sudo git push origin feature",
+    "timeout 10 git push origin feature",
+    "nohup git push origin feature",
+    "bash -lc 'git push origin feature'",
+    'pwsh -Command "git push origin feature"',
+    'iex "git push origin feature"',
+    "echo hi; git push origin feature",
+    "git push origin feature && gh pr view",
+    "gh pr create --title x && git push origin feature",
+    "env -S 'git push origin feature'",
+    "env -S 'git push origin feature' x",
+    "/usr/lib/git-core/git-push origin feature",
+    "git-push origin feature",
+]
+
+# FR-723 / FR-727: NO_MAIN with a marker through both shells. The main check comes before FR-728, so a wrapped
+# push to main is NO_MAIN, not NO_ALONE.
+T720_TO_MAIN = [
+    # env -S s, env -Ss and env --split-string[=]s are read as the script s (FR-727).
+    "env -S 'git push origin main'",
+    "env -S'git push origin main'",
+    "env --split-string='git push origin main'",
+    "env --split-string 'git push origin main'",
+    # git-<sub> from git's libexec folder is read as git <sub> (FR-727).
+    "/usr/lib/git-core/git-push origin main",
+    "git-push origin main",
+    # --receive-pack and --exec count as main even on a dry run (FR-723).
+    'git push -n "--receive-pack=git-push origin HEAD:main;true" ../local',
+    "git push -n --exec=x ../local",
+    "git push --dry-run --receive-pack x ../local",
+    "git push -n --receive-pack=x ../local",
+    "git push -n --exec x",
+    "git push --receive-pack=x origin feature",
+    "git -C repo push -n --exec=x",
+    # a wrapped push to main: the main check comes first.
+    "sudo git push origin main",
+    "env FOO=1 git push origin main",
+    "nice git push origin main",
+    # a git subcommand with a glob or brace character is suspect and counts as main (FR-727, FR-722).
+    "git pu?h origin main",
+    "git pu{s,}h origin main",
+    "git pu?h origin feature",
+    "git pu[s]h origin feature",
+    "git p?sh origin feature",
+]
+
+# FR-727 (f), (g): NO_PLAIN without and with a marker, through both shells.
+T720_NOT_PLAIN = [
+    "/usr/lib/git-core/git-send-pack origin feature:main",
+    "/usr/lib/git-core/git-http-push https://x/r.git main",
+    "git-send-pack origin feature",
+    "git-remote-https origin x",
+    f"pwsh -EncodedCommand {T720_ENCODED}",
+    f"powershell -enc {T720_ENCODED}",
+    f"pwsh -e {T720_ENCODED}",
+    f"pwsh -ec {T720_ENCODED}",
+    f"powershell /enc {T720_ENCODED}",
+    f"pwsh -ENC {T720_ENCODED}",
+    f"pwsh -NoProfile -EncodedCommand {T720_ENCODED}",
+]
+
+# Bash-only NO_PLAIN: a word that decodes to push turns on strict mode, and `$`, `(`, `)` are not plain (FR-727).
+T720_BASH_NOT_PLAIN = [
+    '"$(git --exec-path)/git-push" origin main',
+    "alias p=git\np $'pu\\x73h' origin main",
+    "git $'pu\\x73h' origin main",
+    "git $'pu\\x73h' origin feature",
+]
+
+# PowerShell-only NO_PLAIN: computed git commands (FR-727 (h)).
+T720_POWERSHELL_NOT_PLAIN = [
+    'git ("pu"+"sh") origin main',
+    "Set-Alias p git; p ('pu'+'sh') origin main",
+]
+
+T720_NOT_PLAIN_CASES = ([(tool, c) for tool in SHELL_TOOLS for c in T720_NOT_PLAIN]
+                        + [("Bash", c) for c in T720_BASH_NOT_PLAIN]
+                        + [("PowerShell", c) for c in T720_POWERSHELL_NOT_PLAIN])
+
+# Not a real push or merge: allowed with no marker through both shells.
+T720_ALLOWED_NO_MARKER = [
+    "pwsh -ExecutionPolicy Bypass -File x.ps1",
+    "echo $(git rev-parse HEAD)",
+    "git log --oneline -5",
+    'gh pr create --title "Merge PR template fix" --body-file x.md',
+    'gh pr create --title "push guard" --body x',
+    'gh pr edit 3 --title "Merge guard fix"',
+    'gh pr create --title "pr merge notes" --body-file x.md',
+    "git commit -F - <<'EOF'\nT2: tidy the guard (FR-2) # see <y>\nEOF",
+    "git status && git push --dry-run origin feature",
+    "git push --help; echo x",
+]
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T720_WAS_ALLOWED_NOW_NOT_ALONE)
+def test_fr_728_t720_was_allowed_now_not_alone(tmp_path: Path, command: str, tool: str,
+                                               capsys: pytest.CaptureFixture[str]) -> None:
+    """FR-728 (rewritten in T720) / AC-728-1: these feature pushes were allowed with a marker before T720 (a wrapper
+    such as env, command, pwsh -Command or eval, or read-only git on the same line). A real push must now be the
+    only simple command, first word git, so check() is NO_ALONE without and with a marker and main() exits 2 with
+    NO_ALONE on stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_ALONE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T720_NOT_ALONE)
+def test_ac_728_1_t720_push_not_alone_blocked(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-728-1 (updated in T720) / FR-728: `git log ... --output=.git/refs/heads/feature && git push`, a variable
+    assignment (`HOME=`, `GIT_COMMON_DIR=`, `XDG_CONFIG_HOME=`), a wrapper (sudo, timeout, nohup, bash -lc,
+    pwsh -Command, iex, env -S), another command (echo, gh), or a `git-push` path, with a feature destination, is
+    NO_ALONE without and with a marker through Bash and PowerShell; main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_ALONE
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T720_TO_MAIN)
+def test_ac_727_1_t720_push_to_main_blocked_with_marker(tmp_path: Path, command: str, tool: str,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 (updated in T720) / FR-723 / FR-727: `env -S 'git push origin main'` (and -S attached,
+    --split-string), `/usr/lib/git-core/git-push origin main`, `--receive-pack` or `--exec` even on a dry run, a
+    wrapped push to main (main is checked before FR-728), and a git subcommand with a glob or brace character
+    (`git pu?h origin main`) count as main: NO_MAIN with a marker through Bash and PowerShell; main() exits 2 with
+    NO_MAIN on stderr."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_ac_727_1_t720_powershell_dashed_push_exe_to_main(tmp_path: Path) -> None:
+    """AC-727-1 / FR-727: in PowerShell, `& 'C:/Program Files/Git/mingw64/libexec/git-core/git-push.exe' origin
+    main` runs git-push from git's libexec folder, read as `git push`: NO_MAIN with a marker."""
+    write_marker(tmp_path)
+    command = "& 'C:/Program Files/Git/mingw64/libexec/git-core/git-push.exe' origin main"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+
+
+def test_ac_727_1_t720_powershell_dashed_push_exe_feature_not_alone(tmp_path: Path) -> None:
+    """FR-728: PowerShell `& '.../git-core/git-push.exe' origin feature` is a `git-push` path, not a command whose
+    first word is git: NO_ALONE with a marker."""
+    write_marker(tmp_path)
+    command = "& 'C:/Program Files/Git/mingw64/libexec/git-core/git-push.exe' origin feature"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_ALONE
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_fr_723_t720_env_split_string_after_option_with_value_is_main(tmp_path: Path, tool: str) -> None:
+    """FR-727: "The guard ... reads `env -S s`, `env -Ss` and `env --split-string[=]s` as the script `s` (like
+    `bash -c`)"; FR-723 / section 9: the guard fails closed. `env -u X -S 'git push origin main'` is env -S with an
+    option before it (GNU env `-u NAME`), so the script is a push to main: NO_MAIN with a marker, and blocked
+    without one."""
+    command = "env -u X -S 'git push origin main'"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize(("tool", "command"), T720_NOT_PLAIN_CASES)
+def test_ac_727_1_t720_not_plain_blocked(tmp_path: Path, tool: str, command: str,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-1 (updated in T720) / FR-727 (f), (g), (h): `git-send-pack`/`git-http-push` paths and `git-remote-*`,
+    pwsh/powershell -EncodedCommand (and -enc, -e, -ec, /enc), Bash `"$(git --exec-path)/git-push"`, `alias p=git`
+    then `p $'pu\\x73h' origin main`, `git $'pu\\x73h' ...` (a decoded push word), and PowerShell `git ("pu"+"sh")`
+    and `Set-Alias p git; p ('pu'+'sh') ...` are NO_PLAIN without and with a marker; main() exits 2 with NO_PLAIN on
+    stderr."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T720_ALLOWED_NO_MARKER)
+def test_ac_727_1_t720_allowed_without_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-727-1 / AC-722-1 / FR-727 negative: `pwsh -ExecutionPolicy Bypass -File x.ps1` (no -EncodedCommand
+    prefix), `echo $(git rev-parse HEAD)`, `git log --oneline -5`, `gh pr create`/`gh pr edit` with a title that
+    holds Merge, push or `pr merge` (exempt from rule (c)), a heredoc commit message with `(`, `#` and `<` and no
+    push or gh word, and dry-run or help pushes that share the line (FR-728 applies only to a real push) are
+    allowed with no marker; check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", ["git push origin feature", "git push -u origin feature",
+                                     "git push origin feature 2>&1"])
+def test_ac_728_1_t720_lone_push_allowed_with_marker(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-728-1 (updated in T720) positive: a lone plain push to a feature branch is NEED_REVIEW without a marker
+    and allowed with one, through Bash and PowerShell."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NEED_REVIEW
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+def test_fr_727_t720_no_plain_message_mentions_body_file() -> None:
+    """FR-727: the NO_PLAIN message tells the user to keep PR titles plain and use `--body-file` for the body."""
+    assert "--body-file" in guard_push.NO_PLAIN
+
+
+def test_fr_728_t720_no_alone_message_says_only_command() -> None:
+    """FR-728: the NO_ALONE message says to run git push as the only command on the line."""
+    assert "only command" in guard_push.NO_ALONE
+
+
+def test_fr_727_t720_guard_sh_exits_2_for_env_split_string_to_main(tmp_path: Path) -> None:
+    """FR-727 / FR-725: tools/guard_push.sh, fed Bash hook JSON for `env -S 'git push origin main'` with a marker,
+    exits 2 with the NO_MAIN reason on stderr."""
+    write_marker(tmp_path)
+    done = run_guard_sh(tmp_path, hook_json("env -S 'git push origin main'", cwd=tmp_path))
+    assert done.returncode == 2, done.stderr
+    assert guard_push.NO_MAIN in done.stderr

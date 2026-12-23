@@ -74,7 +74,10 @@ _GH_WORD = re.compile(r"(?<![\w./-])gh(?![\w-])", re.IGNORECASE | re.ASCII)
 _MAIN_WORD = re.compile(r"(?<![\w-])main(?![\w-])", re.IGNORECASE | re.ASCII)
 _FEEDERS = re.compile(r"xargs|GIT_CONFIG|GIT_DIR|GIT_WORK_TREE", re.IGNORECASE)  # feed a push refs, config or repo
 _PUSH_PLUMBING = {"send-pack", "http-push"}  # FR-727 (f), plus any remote-* helper
-_READ_ONLY_GIT = {"status", "log", "diff", "show"}  # FR-728: may share a line with a push
+_DASHED_PUSH = re.compile(r"git-(?:http-)?push", re.IGNORECASE)  # git-push in git's libexec folder
+_GLOB_CHARS = "*?[{"
+_ENCODED_FLAG = "-encodedcommand"  # pwsh -EncodedCommand and its prefixes, such as -e, -enc
+_RUN_ONLY_FLAGS = ("--receive-pack", "--exec")  # FR-723: run a command on this machine, even on a dry run
 _REPO_OPTIONS = ("-C", "--git-dir", "--work-tree")
 _CONFIG_OPTION = re.compile(r"(?<![\w-])(?:-c|--config-env)(?![\w-])")
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -88,10 +91,11 @@ NO_MAIN = "Blocked: pushing to main is never allowed from Claude. Push a feature
 NO_PLAIN = ("Blocked: a command that mentions git push or gh merge must use plain syntax so the guard can read it "
             "exactly: letters, digits, spaces, quotes, - _ . / : = + and ; & | > only; no xargs, git -c or hidden "
             "git push words (spec 007, FR-727). Run git push as its own plain command. For a commit message that "
-            "mentions push, write it to a file and use git commit -F <file>.")
-NO_ALONE = ("Blocked: run git push as its own command, from the repo's folder (only git status, log, diff or show may "
-            "share the line), with no -C, --git-dir or --work-tree. Earlier parts of the same command can change the "
-            "branch, repo, config or aliases the push uses (spec 007, FR-728).")
+            "mentions push, write it to a file and use git commit -F <file>. Keep PR titles plain and use "
+            "--body-file for the body.")
+NO_ALONE = ("Blocked: run git push as the only command on the line, starting with git, from the repo's folder: no "
+            "other command, wrapper or variable assignment, and no -C, --git-dir or --work-tree. Other parts of the "
+            "same command can change the branch, repo, config or aliases the push uses (spec 007, FR-728).")
 NO_MAIN_WORD = ("Blocked: this command pushes and also names main, so the guard treats it as a push to main "
                 "(spec 007, FR-727 d). Run git push as its own command, without main in it.")
 
@@ -406,6 +410,8 @@ def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> 
     found: list[list[str]] = []
     for words in commands:
         words = _unwrap(words)
+        if words and _name(words[0]).startswith("git-") and len(_name(words[0])) > 4:
+            words = ["git", _name(words[0])[4:], *words[1:]]  # git-push is git push (git's libexec folder)
         inner = _inner_script(words, powershell)
         if inner is not None:
             found.extend(_simple_commands(inner[0], depth + 1, inner[1]))
@@ -437,6 +443,8 @@ def _unwrap(words: list[str]) -> list[str]:
         if words[i] in _KEYWORDS:
             i += 1
             continue
+        if name == "env" and _env_split_string(words[i:]) is not None:
+            break  # `env -S 'script'`: _inner_script reads the script
         if name == "env" or name in _WRAPPERS:
             i += 1
             while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
@@ -448,11 +456,35 @@ def _unwrap(words: list[str]) -> list[str]:
     return words[i:]
 
 
+def _env_split_string(words: list[str]) -> str | None:
+    """The script of `env -S s`, `env -Ss` or `env --split-string[=]s` (words[0] is env), else None."""
+    skip = False
+    for k, word in enumerate(words[1:], start=1):
+        if skip:  # the value of -u NAME or -C DIR
+            skip = False
+            continue
+        if word in ("-u", "-C", "--unset", "--chdir"):
+            skip = True
+            continue
+        if word in ("-S", "--split-string"):
+            return " ".join(words[k + 1:])
+        if word.startswith("--split-string="):
+            return " ".join([word.split("=", 1)[1], *words[k + 1:]])
+        if word.startswith("-S"):
+            return " ".join([word[2:], *words[k + 1:]])
+        if not (word.startswith("-") or _ASSIGNMENT.match(word)):
+            return None
+    return None
+
+
 def _inner_script(words: list[str], powershell: bool) -> tuple[str, bool] | None:
     """(script, is PowerShell) of `bash -lc '...'`, `pwsh -Command ...`, `cmd /c ...`, `eval` or `iex`, else None."""
     if not words:
         return None
     name = _name(words[0])
+    if name == "env":
+        script = _env_split_string(words)
+        return None if script is None else (script, False)
     if name in _EVALS:
         return " ".join(words[1:]), powershell or name != "eval"
     for k, word in enumerate(words[1:], start=1):
@@ -478,12 +510,12 @@ def _git_subcommand(words: list[str]) -> tuple[str | None, list[str], bool]:
     if i >= len(words):
         return None, [], suspect
     sub = words[i].lower()
-    return sub, words[i + 1:], suspect or "$" in sub
+    return sub, words[i + 1:], suspect or any(c in sub for c in "$" + _GLOB_CHARS)
 
 
 def _suspect_verdict(words: list[str], sub: str | None) -> str | None:
     """'main', 'push' or None for a git command the guard can't read exactly (FR-722, fail closed)."""
-    if "$" in (sub or "") or any("push" in w.lower() for w in words):
+    if any(c in (sub or "") for c in "$" + _GLOB_CHARS) or any("push" in w.lower() for w in words):
         return "main"  # the guard can't read this push's options and destinations, so it counts as main
     return None
 
@@ -548,6 +580,8 @@ def _push_verdict(args: list[str], current_branch: str | None) -> str | None:
             dry_run = True
         elif arg == "--no-dry-run":
             dry_run = False
+        elif arg.split("=", 1)[0] in _RUN_ONLY_FLAGS:
+            return "main"  # runs its value as a command, even on a dry run: fail closed
         elif arg.split("=", 1)[0] in _PUSH_OPTS_WITH_VALUE:
             i += 0 if "=" in arg else 1
         elif _known_push_option(arg):
@@ -574,13 +608,34 @@ def _reviewed(root: Path, head_sha: str | None) -> bool:
 def _strict_text_verdict(command: str) -> tuple[bool, str | None]:
     """FR-727 (a) and (b): (strict mode?, reason to block)."""
     norm = command.translate(_NORMALIZE)
-    if not (_PUSH_WORD.search(norm) or (_GH_WORD.search(norm) and "merge" in norm.lower())):
+    if not (_PUSH_WORD.search(norm) or _DASHED_PUSH.search(norm)
+            or (_GH_WORD.search(norm) and "merge" in norm.lower())):
         return False, None
+    return True, _strict_reason(command, norm)
+
+
+def _strict_reason(command: str, norm: str) -> str | None:
+    """FR-727 (a) and (b) for a command in strict mode."""
     if not _PLAIN.fullmatch(command):
-        return True, NO_PLAIN
+        return NO_PLAIN
     if _FEEDERS.search(norm) or _CONFIG_OPTION.search(norm):
-        return True, NO_PLAIN
-    return True, None
+        return NO_PLAIN
+    return None
+
+
+def _tokens(word: str) -> list[str]:
+    return [part.lower() for part in re.split(r"[\s=]+", word) if part]
+
+
+def _encoded_command(words: list[str]) -> bool:
+    """FR-727 (g): pwsh or powershell with -EncodedCommand (or a prefix such as -e, -enc, or -ec)."""
+    if _name(words[0]) not in _POWERSHELLS:
+        return False
+    for word in words[1:]:
+        flag = "-" + word[1:].lower() if word.startswith(("-", "/")) else ""
+        if len(flag) >= 2 and (_ENCODED_FLAG.startswith(flag) or flag == "-ec"):
+            return True
+    return False
 
 
 def _hidden_push_or_merge(words: list[str]) -> bool:
@@ -588,6 +643,8 @@ def _hidden_push_or_merge(words: list[str]) -> bool:
     if _name(words[0]) == "git" and not any(c.isspace() for c in words[0]):
         tail = _git_subcommand(words)[1]
     elif _name(words[0]) == "gh" and not any(c.isspace() for c in words[0]):
+        if [w.lower() for w in words[1:3]] in (["pr", "create"], ["pr", "edit"]):
+            return False  # a PR title or body is text; gh pr create and edit can't merge
         tail = words[1:]
     else:
         tail = words
@@ -613,6 +670,13 @@ def _moves_repo(words: list[str]) -> bool:
     return False
 
 
+def _alone(command: str, powershell: bool) -> bool:
+    """FR-728: the command is one simple command, written as git (no wrapper, assignment or other command)."""
+    top, nested = _Lexer(command, powershell).run()
+    return (len(top) == 1 and not nested and _name(top[0][0]) == "git"
+            and not any(c.isspace() for c in top[0][0]))
+
+
 def check(command: str, head_sha: str | None, root: Path, current_branch: str | None = None,
           shell: str = "Bash") -> str | None:
     """The reason to block this shell command, or None to allow it."""
@@ -628,19 +692,29 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if _FALLBACK_PUSH.search(raw):  # can't read its destination, so it counts as main (fail closed)
             return NO_MAIN
         return None
+    plain = bool(_PLAIN.fullmatch(command))
+    if not strict and any(t == "push" for words in commands for word in words for t in _tokens(word)):
+        strict = True  # FR-727: a decoded word such as $'pu\x73h' holds push
+        reason = _strict_reason(command, command.translate(_NORMALIZE))
+        if reason:
+            return reason
     needs_review = False
-    shares_line = False  # FR-728: another command that could change what the push uses
     moved = False
     for words in commands:
         name = _name(words[0])
         if name == "gh" and _gh_blocked(words):
             return NO_MERGE
+        if _encoded_command(words):
+            return NO_PLAIN  # FR-727 (g): encoded text the guard can't read
         if strict and _hidden_push_or_merge(words):
             return NO_PLAIN
         if name != "git":
-            shares_line = True
+            if not plain and any(_name(t) == "git" for word in words[1:] for t in _tokens(word)):
+                return NO_PLAIN  # FR-727 (h): `Set-Alias p git; p (...)` builds a git command the guard can't read
             continue
         sub, args, suspect = _git_subcommand(words)
+        if sub is None and not plain:
+            return NO_PLAIN  # FR-727 (h): `git ("pu"+"sh")` in PowerShell: the subcommand is computed
         if sub is not None and (sub in _PUSH_PLUMBING or sub.startswith("remote-")):
             return NO_PLAIN  # FR-727 (f): low-level push commands, blocked in any mode
         if strict and sub == "config":
@@ -650,15 +724,13 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         elif sub == "push":
             verdict = _push_verdict(args, current_branch)
         else:
-            shares_line = shares_line or sub not in _READ_ONLY_GIT
             continue
         if verdict == "main":
             return NO_MAIN
         if verdict == "push":
-            shares_line = shares_line or needs_review  # a second real push shares the line too
             needs_review = True
             moved = moved or _moves_repo(words)
-    if needs_review and (shares_line or moved):
+    if needs_review and (moved or not _alone(command, shell == "PowerShell")):
         return NO_ALONE
     if needs_review and _MAIN_WORD.search(command.translate(_NORMALIZE)):
         return NO_MAIN_WORD  # FR-727 (d): a push whose text names main anywhere counts as a push to main
