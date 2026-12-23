@@ -2786,3 +2786,25 @@ def test_fr_727_t725_paths_and_real_substitutions_allowed(tmp_path: Path, tool: 
     """FR-727 (h) negative: a path segment named git is not a git command, and the lexer's own $(...) placeholder
     does not end grep's read-only exemption; allowed with no marker."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+
+# T726: the quoted-code rule applies only in Bash and only inside an array subscript `[` (FR-727 (h)), so markdown
+# in gh bodies, grep and sed patterns and PowerShell single-quoted text are not blocked.
+@pytest.mark.parametrize(("tool", "command"), [
+    ("Bash", "gh pr create --title 'Fix guard' --body 'Run `pytest` first'"),
+    ("Bash", "gh pr comment 4 --body 'see `x`'"),
+    ("Bash", "gh issue create --body 'Use $(pwd)'"),
+    ("Bash", "grep -n '\\$(' tools/guard_push.py"),
+    ("Bash", "sed -n '/`/p' f"),
+    ("Bash", "python -c 'print(\"$(\")'"),
+    ("PowerShell", "Write-Host 'cost `$5'"),
+    ("PowerShell", "Write-Host 'a[$(x)]'"),
+])
+def test_fr_727_t726_quoted_code_outside_subscript_allowed(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-727 (h) negative: quoted $( or a backtick outside a Bash array subscript is allowed with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+
+
+def test_ac_727_1_t726_subscript_code_still_computed(tmp_path: Path) -> None:
+    """AC-727-1 / FR-727 (h): a quoted Bash subscript with code is still NO_COMPUTED."""
+    command = "x='a[$(git $(echo pu)sh origin main)]'; echo $((x))"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED

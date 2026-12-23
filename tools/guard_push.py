@@ -429,7 +429,7 @@ def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> 
     found: list[list[str]] = []
     for words in commands:
         bare = _unwrap(words)
-        if any(_holds_quoted_code(w) for w in words) and not (bare and _name(bare[0]) == "git"):
+        if not powershell and any(_holds_quoted_code(w) for w in words) and not (bare and _name(bare[0]) == "git"):
             found.append([_QUOTED_CODE])  # FR-727 (h): Bash may run it (a[$(...)] in printf -v, let, $((x)))
         words = bare
         if words and _name(words[0]).startswith("git-") and len(_name(words[0])) > 4:
@@ -448,9 +448,14 @@ def _simple_commands(command: str, depth: int = 0, powershell: bool = False) -> 
 
 
 def _holds_quoted_code(word: str) -> bool:
-    """A `$(` or backtick left after the lexer's own placeholders came from quotes or escapes, unread."""
+    """A Bash array subscript holding a `$(` or backtick the lexer did not read (it came from quotes or escapes).
+
+    Bash runs that code when the subscript is evaluated (printf -v, let, declare, $((x))). Text outside a `[` is
+    left alone, so markdown in a gh --body or a grep pattern is not blocked.
+    """
     rest = word.replace("$(...)", "").replace("`...`", "")
-    return "$(" in rest or "`" in rest
+    start = rest.find("[")
+    return start >= 0 and ("$(" in rest[start:] or "`" in rest[start:])
 
 
 def _name(word: str) -> str:
