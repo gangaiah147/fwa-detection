@@ -136,6 +136,7 @@ class _Lexer:
             j = self.text.find("$(", body_start, close.start())
             while j != -1:
                 self._substitution(j + 2)
+                self._check_rest(self.i, close.start())
                 j = self.text.find("$(", self.i, close.start())
         self._add(self.text[body_start:close.start()].rstrip("\r\n"))
         self.i = close.end()
@@ -163,6 +164,8 @@ class _Lexer:
             self.i += 1
         elif ch == "#" and self.powershell and self.in_word:  # may start a comment at a token boundary
             raise _Unparsable("PowerShell # inside a word")
+        elif ch == "@" and self.powershell and _PS_HERE_STRING.match(text, self.i) and self.in_word:
+            raise _Unparsable("@' inside a word")  # an ordinary quote in PowerShell; let the raw-text fallback decide
         elif ch == "@" and self.powershell and _PS_HERE_STRING.match(text, self.i):
             self._powershell_here_string()
         elif ch == "#" and not self.in_word:  # a comment runs to the end of the line, in both shells
@@ -265,11 +268,14 @@ class _Lexer:
 
     def _double_quoted(self) -> None:
         text, j, out = self.text, self.i + 1, []
+        rest_from: list[int] = []  # where each substitution ended
         while True:
             if j >= len(text):
                 raise _Unparsable("unclosed double quote")
             ch = text[j]
             if ch == '"':
+                for start in rest_from:
+                    self._check_rest(start, j)
                 break
             if ch == "\\" and not self.powershell and j + 1 < len(text) and text[j + 1] in '$`"\\\n':
                 if text[j + 1] != "\n":
@@ -283,15 +289,26 @@ class _Lexer:
                 self.i = j
                 out.append(self._substitution(j + 2))
                 j = self.i
+                rest_from.append(j)
             elif ch == "`":
                 self.i = j
                 out.append(self._backticks(j + 1))
                 j = self.i
+                rest_from.append(j)
             else:
                 out.append(ch)
                 j += 1
         self._add("".join(out))
         self.i = j + 1
+
+    def _check_rest(self, start: int, end: int) -> None:
+        """Check the quoted text after a substitution as code too.
+
+        `_substitution` ends at the first balanced `)`, but the shell can ignore that `)` (a `case`
+        pattern, an escaped `)`, a comment or a quote), so the real substitution may run on past it.
+        """
+        if self.text[start:end].strip():
+            self.nested.append(self.text[start:end])
 
     def _powershell_escape(self) -> None:
         """PowerShell backtick: escapes the next character; before a newline it continues the line."""

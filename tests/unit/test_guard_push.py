@@ -1266,3 +1266,77 @@ def test_fr_725_guard_sh_allows_invalid_json(tmp_path: Path) -> None:
     """FR-725 edge: tools/guard_push.sh allows input that is not hook JSON (exit 0)."""
     done = run_guard_sh(tmp_path, "not json")
     assert done.returncode == 0, done.stderr
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T717: PowerShell `@'`/`@"` inside a word is unparsable; text after a `$(...)` or backtick substitution inside
+# double quotes or an `@"` here-string is checked as code (FR-722, FR-723)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+T717_MIDWORD_HERESTRING_TO_MAIN = [
+    "echo a@'\nx'; git push origin main\n'@ #'",
+    'echo a@"\nx"; git push origin main\n"@ #"',
+    "git commit -m=@'\nx'; git push origin main\n'@",
+]
+
+T717_TEXT_AFTER_SUBSTITUTION_TO_MAIN = [
+    ("Bash", 'echo "$(case a in a) git push origin main;; esac)"'),
+    ("Bash", 'echo "$(echo \\); git push origin main)"'),
+    ("Bash", 'echo "$( #)\ngit push origin main\n)"'),
+    ("Bash", 'echo "`echo x`; git push origin main"'),
+    ("PowerShell", 'echo "$(\')\'; git push origin main)"'),
+    ("PowerShell", 'echo @"\n$(\')\'; git push origin main)\n"@'),
+]
+
+T717_ACCEPTED_OVER_BLOCK = 'echo "$(date) git push origin main"'
+
+T717_STILL_ALLOWED = [
+    ("Bash", "git commit -m \"$(cat <<'EOF'\nT1: fix (FR-1)\nEOF\n)\""),
+    ("Bash", 'git commit -m "$(date) done"'),
+    ("PowerShell", "git commit -m @'\ngit push origin main\n'@"),
+]
+
+
+@pytest.mark.parametrize("command", T717_MIDWORD_HERESTRING_TO_MAIN)
+def test_ac_723_1_t717_powershell_midword_herestring_push_to_main_blocked(tmp_path: Path, command: str,
+                                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 / FR-723: in PowerShell an `@'` or `@"` inside a word (after `a` or `=`) is an ordinary
+    quote, not a here-string, so the command is unparsable and the `git push origin main` in it counts as main.
+    From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T717_TEXT_AFTER_SUBSTITUTION_TO_MAIN)
+def test_ac_723_1_t717_text_after_substitution_in_quotes_push_to_main_blocked(
+        tmp_path: Path, tool: str, command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722: the guard ends a `$(...)` at its first balanced `)`, which the shell may ignore (a `case`
+    pattern, `\\)`, a comment or a quote). Inside double quotes or an `@"` here-string, the text after each `$(...)`
+    or backtick substitution up to the closing quote is also checked as code, so the push to main is found. From
+    a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+def test_ac_723_1_t717_text_after_substitution_accepted_over_block(tmp_path: Path,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-723-1 / FR-722 edge: `echo "$(date) git push origin main"` only prints text, but the text after the
+    `$(...)` inside double quotes is checked as code, so it is blocked as a push to main. The spec accepts this
+    over-block. From a feature branch with no marker check() is NO_MAIN and main() exits 2."""
+    command = T717_ACCEPTED_OVER_BLOCK
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_MAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_MAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("tool", "command"), T717_STILL_ALLOWED)
+def test_ac_722_1_t717_substitution_and_herestring_regressions_allowed(tmp_path: Path, tool: str,
+                                                                       command: str) -> None:
+    """AC-722-1 / FR-722 negative: a commit message built from a `$(cat <<'EOF' ...)` heredoc, a `"$(date) done"`
+    message, and a PowerShell here-string at the start of a word whose body mentions a push stay allowed with no
+    marker; check() returns None and main() exits 0."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
