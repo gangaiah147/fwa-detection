@@ -2711,3 +2711,43 @@ def test_fr_727_t723_assignment_and_read_only_allowed(tmp_path: Path, command: s
     """FR-727 (h) negative: `$b = git ...` is read as the git command after `=`; New-Item without an alias or
     function path and Select-String without a script block stay allowed, with no marker."""
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") is None
+
+# T724: Bash runs $(...) or `...` in an array subscript given to printf -v, test -v, let, declare, unset or read,
+# even inside single quotes (FR-727 (h)); PowerShell $b=git is read as a git command.
+T724_SUBSCRIPT = "'a[$( git $(echo pu)sh origin main)]'"
+T724_COMPUTED_CASES = [
+    f"printf -v {T724_SUBSCRIPT} x",
+    f"test -v {T724_SUBSCRIPT}",
+    "let 'a[$(git $(echo pu)sh origin main)]=1'",
+    f"declare {T724_SUBSCRIPT}",
+    f"unset {T724_SUBSCRIPT}",
+    f"read {T724_SUBSCRIPT} < /dev/null",
+    "printf -v 'a[`git $(echo pu)sh origin main`]' x",
+]
+
+
+@pytest.mark.parametrize("command", T724_COMPUTED_CASES)
+def test_ac_727_1_t724_array_subscript_computed(tmp_path: Path, command: str) -> None:
+    """AC-727-1 / FR-727 (h): a word holding $( or a backtick ends the read-only exemption, and git is matched
+    inside a word: NO_COMPUTED without and with a marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED
+
+
+@pytest.mark.parametrize(("tool", "command"), [
+    ("PowerShell", "$b=git rev-parse HEAD"),
+    ("Bash", "echo $(git rev-parse HEAD)"),
+    ("Bash", "printf '%s\\n' x"),
+    ("Bash", "git log --format='%h %s' -3"),
+])
+def test_fr_727_t724_normal_commands_allowed(tmp_path: Path, tool: str, command: str) -> None:
+    """FR-727 (h) negative: $b=git is read as the git command after =; echo of a substitution, printf with no
+    substitution word and a plain git log stay allowed with no marker."""
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+
+
+def test_fr_727_t724_unspaced_assignment_push_computed(tmp_path: Path) -> None:
+    """FR-727 (h): $b=git ('pu'+'sh') origin main is read as a git command with a computed subcommand."""
+    assert guard_push.check("$b=git ('pu'+'sh') origin main", HEAD_SHA, tmp_path, FEATURE_BRANCH,
+                            shell="PowerShell") is not None

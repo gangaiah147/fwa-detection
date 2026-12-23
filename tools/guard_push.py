@@ -85,6 +85,8 @@ _READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "
                        "write-host", "set-location", "sl"}
 _RUN_OPTIONS = ("-exec", "-ok", "--pre", "--compress-program")  # make a read-only command run another one
 _ITEM_COMMANDS = {"new-item", "ni", "set-item", "si"}  # blocked only for alias: and function: paths
+_GIT_IN_WORD = re.compile(r"(?<![\w.-])git(?:\.exe)?(?![\w.-])", re.IGNORECASE)  # git inside a word: a[$(git
+_PS_ASSIGN = re.compile(r"\$[A-Za-z_][\w:]*=(.+)", re.DOTALL)  # PowerShell $b=git: the command after =
 _PROVIDER_PATH = re.compile(r"(?:alias|function):|::", re.IGNORECASE)  # Alias:p, Microsoft.PowerShell.Core\Alias::p
 _GIT_INFO_FLAGS = {"--version", "--help", "-h", "-v", "--exec-path", "--html-path", "--man-path", "--info-path"}
 _LITERAL_SUB = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -708,11 +710,14 @@ def _computed_git(words: list[str], name: str, plain: bool) -> bool:
         return False
     if not unread and name in _ITEM_COMMANDS:
         return any(_PROVIDER_PATH.search(w) for w in words[1:])
-    script_block = any("{" in w for w in words[1:])  # PowerShell runs a delay-bind block such as -Path { ... }
-    if not unread and name in _READ_ONLY_COMMANDS and not script_block and not any(
+    # PowerShell runs a delay-bind block such as -Path { ... }; Bash runs $(...) or `...` in an array subscript
+    # given to printf -v or test -v, even inside single quotes: either ends the read-only exemption
+    runs_code = any("{" in w or "$(" in w or "`" in w for w in words[1:])
+    if not unread and name in _READ_ONLY_COMMANDS and not runs_code and not any(
             w.lower().startswith(_RUN_OPTIONS) for w in words[1:]):
         return False  # read-only, unless a script block or option makes it run a command (find -exec, rg --pre)
-    return any(_name(tok.strip("{}()")) == "git" for word in words for tok in _tokens(word))
+    return any(_GIT_IN_WORD.search(word) or any(_name(tok.strip("{}()")) == "git" for tok in _tokens(word))
+               for word in words)
 
 
 def _alone(command: str, powershell: bool) -> bool:
@@ -752,6 +757,9 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
     needs_review = False
     moved = False
     for words in commands:
+        assign = _PS_ASSIGN.fullmatch(words[0]) if shell == "PowerShell" else None
+        if assign:
+            words = [assign.group(1), *words[1:]]  # `$b=git rev-parse HEAD`: the command is the part after `=`
         if shell == "PowerShell" and len(words) > 2 and words[0].startswith("$") and words[1] == "=":
             words = words[2:]  # `$b = git rev-parse HEAD`: the command is the part after `=`
         name = _name(words[0])
