@@ -109,7 +109,7 @@ _CAT_TO_FILE = (re.compile(rf"[ \t]*cat[ \t]+>>?[ \t]*{_HEREDOC_PATH}[ \t]+{_HER
 _GUARDED_FOLDER = re.compile(r"(?:^|[/'\"])\.(?:git|githooks|deliver|claude)(?:[/'\"]|$)|\.gitconfig|\.config/git"
                              r"|guard_push|~", re.IGNORECASE)
 _GH_PR_TEXT = re.compile(r"\s*gh[ \t]+pr[ \t]+(?:create|edit)(?![^ \t])")
-_LITERAL_STRING = re.compile(rf"'[^'\n{_CURLY}]*'|\"[^\"$`\\\n{_CURLY}]*\"")
+_LITERAL_STRING = re.compile(rf"'[^'\n{_CURLY}]*'|\"[^\"\n{_CURLY}]*\"")  # only used when no $ \ ` is present
 
 GitRunner = Callable[[list[str]], str]
 
@@ -690,9 +690,10 @@ def _heredoc_to_file(command: str) -> bool:
 
 def _gh_pr_data(command: str) -> str:
     """FR-727 (i): `gh pr create`/`gh pr edit` with its literal strings set aside (replaced by ''), when the text
-    left is that one command. Otherwise the command unchanged. With no backslash, backtick or curly quote anywhere,
-    the quotes pair up the same way for the shell and for this pattern."""
-    if not _GH_PR_TEXT.match(command) or any(c in command for c in "\\`" + _CURLY):
+    left is that one command. Otherwise the command unchanged. With no `$`, backslash, backtick or curly quote
+    anywhere, every quoted string is literal, so the quotes pair up the same way for the shell and for this pattern
+    (a `$` string skipped by the pattern would let it pair a `'` inside it with a later one)."""
+    if not _GH_PR_TEXT.match(command) or any(c in command for c in "$\\`" + _CURLY):
         return command
     rest = _LITERAL_STRING.sub("''", command)
     return command if any(c in rest for c in ";&|<>\r\n") else rest

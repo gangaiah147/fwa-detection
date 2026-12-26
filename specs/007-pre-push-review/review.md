@@ -34,6 +34,8 @@ Three false positives found while opening PR #5: a Bash `[`/`[[` test read as a 
 |---|---|---|---|---|---|
 | 2026-12-26 | Code Review Agent | [P1] The `[` test exemption also applied in PowerShell, where `[ System.Diagnostics.Process ]::Start('git', 'pu'+'sh origin main')` runs a computed push to main; a regression of a closed path (`tools/guard_push.py:831`) | P1 | | Fixed (recheck) |
 | 2026-12-26 | Code Review Agent | [P3] Heredoc protected-path check missed 8.3 short names (`GIT~1`), `~`, `.config/git` and the guard's own files (`tools/guard_push.py:27`) | P3 | | Fixed (recheck) |
-| 2026-12-26 | Code Review Agent (recheck) | [P3] `.config/./git` and `.config//git` spellings got past the path check (`tools/guard_push.py:27`) | P3 | | Fixed (path normalized before matching; not rechecked by the agent) |
+| 2026-12-26 | Code Review Agent (recheck) | [P3] `.config/./git` and `.config//git` spellings got past the path check (`tools/guard_push.py:27`) | P3 | | Fixed (path normalized before matching; confirmed by /review-push on 307f47d) |
+| 2026-12-26 | Code Review Agent (/review-push 307f47d) | [P1] The gh pr title exemption paired quotes differently from the shell: a `'` inside a double-quoted `$` string paired with a later `'` and hid `; git ("pu"+"sh") origin main`, so computed pushes to main were allowed (regression) (`tools/guard_push.py:697`) | P1 | | Fixed: no exemption when `$` appears anywhere |
+| 2026-12-26 | Code Review Agent (/review-push 307f47d) | [P2] No test for a quote the shell and the pattern pair differently (`tests/unit/test_guard_push.py:79`) | P2 | | Fixed: test_ac_727_2_gh_title_mispaired_quotes_blocked, both shells |
 
 Known limits of a client-side guard (recheck note, not findings): variables in a destination now count as main, but `xargs`, git aliases (`git -c alias.p=push p ...`) and `pwsh -EncodedCommand` are not followed. Branch protection on `main` (003 T308) stays the control of record.

@@ -2948,6 +2948,28 @@ def test_ac_727_2_powershell_curly_quote_title_blocked(tmp_path: Path) -> None:
     assert guard(tmp_path, T727_CURLY_QUOTE_TITLE, tool="PowerShell") == 2
 
 
+# T727 /review-push (P1): a `'` inside a double-quoted string holding `$` must not pair with a later `'` and hide
+# the code between them. The gh title exemption is refused when `$` appears anywhere.
+T727_MISPAIRED_QUOTES = [
+    ("PowerShell", "gh pr create --title \"'$\" ; git (\"pu\"+\"sh\") origin main ; echo '\"'"),
+    ("PowerShell", "gh pr create --title \"'$\" ; git @(\"pu\"+\"sh\") origin main ; echo '\"'"),
+    ("PowerShell", "gh pr create --title \"'$\" ; Start-Process git (\"pu\"+\"sh\"),\"origin\",\"main\" ; echo '\"'"),
+    ("PowerShell", ("gh pr create --title \"'$\" ; [System.Diagnostics.Process]::Start(\"git\", \"pu\"+\"sh origin main\")"
+                    " ; echo '\"'")),
+    ("Bash", "gh pr create --title \"'$\" ; gi?-push origin main ; echo '\"'"),
+    ("Bash", "gh pr create --title \"'$\" ; git (\"pu\"+\"sh\") origin main ; echo '\"'"),
+]
+
+
+@pytest.mark.parametrize(("tool", "command"), T727_MISPAIRED_QUOTES)
+def test_ac_727_2_gh_title_mispaired_quotes_blocked(tmp_path: Path, tool: str, command: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: a gh pr create title whose double-quoted string holds `$` and a `'` gets no
+    exemption, so a computed push to main after it is blocked with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is not None
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
 # T727 review round 1 (P1): in PowerShell `[ Type ]::Method()` is a .NET call, not a test, so the `[` exemption
 # is Bash only. These were NO_COMPUTED before T727 and must stay so.
 T727_PS_TYPE_LITERALS = [
