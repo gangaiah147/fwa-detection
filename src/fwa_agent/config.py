@@ -1,6 +1,7 @@
 """Load and validate config/thresholds.json (spec 001 AC-NFR-003-2, AC-CAT-4, AC-007-5; task T026).
 
-Every threshold, weight and band the agent uses comes from this file (Constitution Article V).
+Every threshold, weight and band the agent uses starts in this file (Constitution Article V). The file seeds
+the runtime database, where the values can be tuned live (spec 006, config_repo.py).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fwa_agent.schemas import CLAIM_LINE_COLUMNS
+from fwa_agent.schemas import CLAIM_LINE_COLUMNS, REFERENCE_TABLES
 
 ROOT = Path(os.environ.get("FWA_ROOT", Path(__file__).resolve().parents[2]))
 CONFIG_PATH = ROOT / "config" / "thresholds.json"
@@ -22,8 +23,7 @@ REQUIRED: dict[str, tuple[type, ...]] = {
     "version": (str,),
     "intake.max_file_mb": NUM,
     "intake.max_lines": (int,),
-    "population.members": (str,),
-    "population.providers": (str,),
+    "population.reference_dir": (str,),
     "population.seed_history": (str,),
     "runtime.database": (str,),
     "runtime.audit_log": (str,),
@@ -52,6 +52,14 @@ RULE_KEYS: dict[str, dict[str, tuple[type, ...]]] = {
     "P1_EXCESS_UNITS": {"units_z_threshold": NUM, "frequency_z_threshold": NUM,
                         "frequency_window_days": (int,), "min_lines": (int,)},
 }
+
+
+# Rule keys whose value is the name of the reference table the rule reads.
+REFERENCE_TABLE_KEYS: tuple[str, ...] = (
+    "rules.R2_UNBUNDLING.pair_table",
+    "rules.R5_EXCLUDED_PROVIDER.exclusion_list",
+    "rules.R8_AGE_SEX_MISMATCH.procedure_table",
+)
 
 
 class ConfigError(ValueError):
@@ -89,6 +97,13 @@ def validate_config(cfg: dict) -> dict:
                                     or not 0 < contamination <= 0.5):
         raise ConfigError("anomaly.contamination: must be \"auto\" or in (0, 0.5]")
 
+    for category, rules in cfg["category_map"].items():  # shape first, so later checks cannot raise TypeError
+        if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+            raise ConfigError(f"category_map.{category}: must be a list of rule IDs")
+    precedence = cfg["category_precedence"]
+    if not isinstance(precedence, list) or not all(isinstance(c, str) for c in precedence):
+        raise ConfigError("category_precedence: must be a list of category names")
+
     weights = cfg["risk_score"]["rule_weights"]
     for rule_id, weight in weights.items():
         if isinstance(weight, bool) or not isinstance(weight, NUM) or weight < 0:
@@ -107,6 +122,9 @@ def validate_config(cfg: dict) -> dict:
     for rule_id in RULE_KEYS:
         if rule_id not in weights:
             raise ConfigError(f"risk_score.rule_weights.{rule_id}: missing")
+    for path in REFERENCE_TABLE_KEYS:  # these name the database table the rule reads (spec 006)
+        if get(cfg, path) not in REFERENCE_TABLES:
+            raise ConfigError(f"{path}: must name a reference table, one of {sorted(REFERENCE_TABLES)}")
     if sorted(cfg["category_precedence"]) != sorted(cfg["category_map"]):
         raise ConfigError("category_precedence: must list every category_map key once")
     return cfg

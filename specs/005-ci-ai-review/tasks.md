@@ -10,7 +10,7 @@ Feature 005. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [x] T506 `review-gate.yml`: `AI review` job and the gate after it (FR-521 to FR-527)
 - [x] T507 CODEOWNERS, CLAUDE.md, architecture.md, quickstart
 - [x] T508 A person sets the `GROQ_API_KEY` secret (done 2026-12-15). Vendor approval and spend limit waived by the owner for the POC
-- [ ] T509 First real run on a PR; record the outcome in `review.md`
+- [~] T509 First real run on a PR; record the outcome in `review.md` (PR #4, 2026-12-16: HTTP 413, over the free-tier 8,000 tokens per minute; sizes lowered, rerun pending)
 
 ## Traceability
 

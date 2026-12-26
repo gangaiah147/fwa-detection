@@ -1,10 +1,9 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "intake": { "max_file_mb": 20, "max_lines": 50000 },
   "population": {
     "seed_history": "data/generated/claims_history.csv",
-    "members": "data/reference/members.csv",
-    "providers": "data/reference/providers.csv"
+    "reference_dir": "data/reference"
   },
   "runtime": { "audit_log": "logs/audit.jsonl", "mcp_log": "logs/mcp_calls.jsonl", "database": "data/runtime/fwa.db" },
   "peer": { "min_group_size": 5 },
@@ -37,7 +36,7 @@
     },
     "R2_UNBUNDLING": {
       "enabled": true,
-      "pair_table": "data/reference/unbundling_pairs.csv",
+      "pair_table": "unbundling_pairs",
       "bypass_modifiers": ["59"]
     },
     "R3_EM_UPCODING": {
@@ -48,7 +47,7 @@
       "min_em_lines": 20
     },
     "R4_IMPOSSIBLE_DAY": { "enabled": true, "max_minutes_per_day": 1440 },
-    "R5_EXCLUDED_PROVIDER": { "enabled": true, "exclusion_list": "data/reference/exclusions.csv" },
+    "R5_EXCLUDED_PROVIDER": { "enabled": true, "exclusion_list": "exclusions" },
     "R6_SERVICE_AFTER_DEATH": { "enabled": true, "grace_days": 0 },
     "R7_MODIFIER_OVERUSE": {
       "enabled": true,
@@ -56,7 +55,7 @@
       "z_threshold": 3.0,
       "min_lines": 20
     },
-    "R8_AGE_SEX_MISMATCH": { "enabled": true, "procedure_table": "data/reference/procedure_age_sex.csv" },
+    "R8_AGE_SEX_MISMATCH": { "enabled": true, "procedure_table": "procedure_age_sex" },
     "P1_EXCESS_UNITS": {
       "enabled": true,
       "units_z_threshold": 3.0,
@@ -71,5 +70,5 @@
     "WASTE": ["R1_DUPLICATE_EXACT", "R8_AGE_SEX_MISMATCH", "P1_EXCESS_UNITS"]
   },
   "category_precedence": ["FRAUD", "ABUSE", "WASTE"],
-  "_note": "Starter values for training. 0.2.0 adds rule keys (CL-05) and rescales the anomaly score and gates it on the model's outlier call (CL-06). Teams tune and justify them on Day 8."
+  "_note": "Seed values: copied into the runtime database on first start, where they can be tuned live (spec 006). 0.3.0 makes reference keys name database tables and adds population.reference_dir, the only place the reference CSVs are read from. Starter values for training. 0.2.0 adds rule keys (CL-05) and rescales the anomaly score and gates it on the model's outlier call (CL-06). Teams tune and justify them on Day 8."
 }

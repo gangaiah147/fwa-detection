@@ -2,7 +2,10 @@
 # GitOps (spec 003): Argo CD renders deploy/kustomization.yaml, which swaps this image for the GHCR image and tag.
 # Applied directly (kubectl apply -f deploy/k8s.yaml), the locally built fwa-agent:0.2.0 is used.
 # The audit log is on a PersistentVolumeClaim (k3s local-path provisioner) so it survives restarts (NFR-002, NFR-008).
-# The SQLite store is an emptyDir: claims, results and the queue reset when the pod restarts (POC only).
+# The SQLite database is an emptyDir: claims, results, the queue and live edits reset when the pod restarts,
+# and reference data and thresholds are reseeded from the image (POC only).
+# Sidecar db-console (spec 006): SQL console on the same database, browser on NodePort 30801. Build it with
+#   docker build -t fwa-db-console:0.1.0 deploy/db-console
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -65,10 +68,27 @@ spec:
             - { name: runtime, mountPath: /app/data/runtime }
             - { name: logs, mountPath: /app/logs }
             - { name: tmp, mountPath: /tmp }
+        - name: db-console
+          image: fwa-db-console:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080, name: console }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: runtime, mountPath: /app/data/runtime }
+            - { name: console-tmp, mountPath: /tmp }
       volumes:
         - { name: runtime, emptyDir: {} }
         - { name: logs, persistentVolumeClaim: { claimName: fwa-audit } }
         - { name: tmp, emptyDir: {} }
+        - { name: console-tmp, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service
@@ -80,4 +100,5 @@ spec:
   type: NodePort
   selector: { app: fwa-agent }
   ports:
-    - { port: 8000, targetPort: 8000, nodePort: 30800 }
+    - { name: api, port: 8000, targetPort: 8000, nodePort: 30800 }
+    - { name: console, port: 8080, targetPort: 8080, nodePort: 30801 }

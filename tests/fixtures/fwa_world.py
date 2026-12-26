@@ -112,14 +112,18 @@ def build_world(root: Path, config: dict) -> World:
 
 
 def make_context(world: World, db_path: str | Path, audit_path: Path):
+    """A static context (no reload) on the world's DB: reference rows are imported from the world's
+    reference_dir into the store's Database, then read back with reference_repo.load (spec 006)."""
+    from fwa_agent import reference_repo
     from fwa_agent.audit import AuditLog
     from fwa_agent.pipeline import AgentContext
-    from fwa_agent.reference import load_reference
     from fwa_agent.store import Store
 
     store = Store(db_path)
     store.init_schema()
+    if not reference_repo.is_seeded(store.db):
+        reference_repo.import_csv(store.db, reference_repo.reference_dir(world.config, world.root))
     store.seed_history(world.history)
     audit = AuditLog(audit_path)
-    reference = load_reference(world.config, root=world.root)
+    reference = reference_repo.load(store.db)
     return AgentContext(config=world.config, reference=reference, store=store, audit=audit)

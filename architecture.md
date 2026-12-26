@@ -204,3 +204,33 @@ flowchart LR
 | CI Review Agent | GitHub Actions | Groq `openai/gpt-oss-120b` (config) | `ai-blocked` |
 
 Each reviewer only adds or removes its own label, so neither can clear a block the other set.
+
+## 9. Live data in SQLite and the SQL console (spec 006)
+
+One SQLite file (`data/runtime/fwa.db`) holds everything the agent reads and writes. All access goes through `fwa_agent.db.Database`; the tables, CHECKs and triggers are in [`src/fwa_agent/sql/schema.sql`](src/fwa_agent/sql/schema.sql). Spec: [specs/006-sqlite-live-data/spec.md](specs/006-sqlite-live-data/spec.md).
+
+```mermaid
+flowchart LR
+  subgraph Git
+    CSV["data/reference/*.csv"]
+    TH["config/thresholds.json"]
+  end
+  subgraph Pod["pod fwa-agent (Rancher)"]
+    API["api container<br/>FastAPI :8000 / 30800"]
+    CON["db-console container<br/>sqlite-web :8080 / 30801<br/>sqlite3 CLI"]
+    DB[("fwa.db<br/>emptyDir")]
+  end
+  CSV -- "seed on first start<br/>or POST /reference/reload?source=files" --> DB
+  TH -- "seed config_values" --> DB
+  API -- "every upload: reload reference + config,<br/>then steps 1 to 9" --> DB
+  CON -- "SQL by a person" --> DB
+```
+
+| Module | Tables |
+|---|---|
+| `db.py` | Connection, lock, WAL, transactions, generic insert and replace helpers |
+| `store.py` | `claim_lines`, `results`, `queue`, `decisions` |
+| `reference_repo.py` | `members`, `providers`, `exclusions`, `unbundling_pairs`, `procedure_age_sex`; the only reader of the reference CSVs |
+| `config_repo.py` | `config_values` (live thresholds), `config_versions` (snapshots behind `<version>+db.<N>`) |
+
+`claim_lines`, `results`, `decisions` and `config_versions` are append-only (triggers). A pod restart reseeds from Git.

@@ -6,6 +6,7 @@ Synthetic data only. No endpoint denies, holds, approves or adjusts a claim (Con
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -18,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from fwa_agent import reference_repo
 from fwa_agent.pipeline import ROOT, AgentContext, FileRejected, run
 
 CLAIM_ID = r"^C-\d{6}$"
@@ -29,6 +31,10 @@ class DecisionIn(BaseModel):
     investigator_id: str = Field(min_length=1, max_length=100)
     decision: Literal["CONFIRMED", "NOT_FRAUD", "NEEDS_MORE_INFO"]
     note: str = Field(default="", max_length=2000)
+
+
+# HTTP status for a FileRejected reason; anything not listed is a client error (400).
+REASON_STATUS: dict[str, int] = {"FILE_TOO_LARGE": 413, "DATABASE_BUSY": 503}
 
 
 def _error(status: int, reason: str, detail: str = "") -> JSONResponse:
@@ -87,7 +93,7 @@ def create_app(context: AgentContext | None = None) -> FastAPI:
             with run_lock:  # one pipeline run at a time: the population must not change mid-run
                 out = run(content, c, as_of_date)
         except FileRejected as exc:
-            return _error(413 if exc.reason == "FILE_TOO_LARGE" else 400, exc.reason, exc.detail)
+            return _error(REASON_STATUS.get(exc.reason, 400), exc.reason, exc.detail)
         return out.to_dict()
 
     @app.get("/results/{claim_id}")
@@ -110,6 +116,64 @@ def create_app(context: AgentContext | None = None) -> FastAPI:
         c.audit.append({"event": "DECISION", "claim_id": body.claim_id, "run_id": entry["run_id"],
                         "investigator_id": body.investigator_id, "decision": body.decision, "note": body.note})
         return {"claim_id": body.claim_id, "decision": body.decision, "queue_status": "CLOSED" if close else "OPEN"}
+
+    def reload_or_error(event: str, source: str, action) -> tuple[JSONResponse | None, dict]:
+        """Run one reload under the run lock, audit it, and map failures to an error response.
+
+        Returns (error_response, result). Exactly one of them is meaningful.
+        """
+        c = ctx()
+        failure: tuple[int, str, str] | None = None
+        result: dict = {}
+        try:
+            with run_lock:  # never swap reference data or thresholds in the middle of a run
+                result = action(c)
+        except FileRejected as exc:  # CONFIG_INVALID with the key or JSON position, or DATABASE_BUSY
+            failure = (REASON_STATUS.get(exc.reason, 400), exc.reason, exc.detail)
+        except sqlite3.OperationalError as exc:                       # e.g. the console holds a write lock
+            failure = (503, "DATABASE_BUSY", str(exc))
+        except (OSError, ValueError, sqlite3.IntegrityError) as exc:  # missing CSV, bad header, CHECK failure
+            failure = (400, "REFERENCE_INVALID", str(exc))
+        entry = {"event": event, "source": source, "config_version": c.config["version"]}
+        if failure:
+            c.audit.append({**entry, "status": "REJECTED", "reason": failure[1], "detail": failure[2]})
+            return _error(*failure), {}
+        c.audit.append({**entry, "status": "OK", **result})
+        return None, {"source": source, **result, "config_version": c.config["version"]}
+
+    @app.post("/reference/reload")
+    def reload_reference(source: Literal["db", "files"] = "db"):
+        """Load the reference tables (and live thresholds) into the agent (spec 006 FR-615).
+
+        source=db    : re-read the database, e.g. after an edit in the SQL console.
+        source=files : first replace the reference tables with the CSVs in population.reference_dir.
+        """
+        def action(c: AgentContext) -> dict:
+            imported = c.import_reference_files() if source == "files" else {}
+            c.reload()
+            return {"imported": imported, "tables": reference_repo.counts(c.db)}
+
+        error, body = reload_or_error("REFERENCE_RELOADED", source, action)
+        return error or body
+
+    @app.post("/thresholds/reload")
+    def reload_thresholds(source: Literal["db", "file"] = "db"):
+        """Load the thresholds into the agent and report any invalid value (spec 006 FR-617).
+
+        source=db   : re-read and validate config_values, e.g. after an edit in the SQL console.
+        source=file : re-read config/thresholds.json and make it the live config (drops console edits).
+        A bad JSON format or value returns 400 CONFIG_INVALID with the line/column or key path,
+        and leaves the running config unchanged.
+        """
+        def action(c: AgentContext) -> dict:
+            if source == "file":
+                c.reload_thresholds_file()
+            else:
+                c.reload()
+            return {"rows": c.db.count("config_values")}
+
+        error, body = reload_or_error("THRESHOLDS_RELOADED", source, action)
+        return error or body
 
     return app
 
