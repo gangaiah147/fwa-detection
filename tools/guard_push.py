@@ -106,7 +106,8 @@ _BRACKET_REDEFINED = re.compile(r"\(\s*\)|(?<![\w-])(?:function|alias|eval|sourc
                                 r"|(?:^|[\s;&|(){}])\.[ \t]|PATH=", re.IGNORECASE)
 # FR-727 (i): the `[` exemption needs every simple command on the line (as the lexer decodes them) to be a test, a
 # keyword or one of these names, none of which can define a function, alias or builtin, or run a string as code
-_BRACKET_SAFE = {"date", "sleep", "curl", "echo", "printf", "true", "false", "test", "break", "continue", "docker",
+# Matched as the bare word: a path such as ./tools/echo is any script. No printf: `printf -v` stores code in a variable.
+_BRACKET_SAFE = {"date", "sleep", "curl", "echo", "true", "false", "test", "break", "continue", "docker",
                  "cat", "grep", "wc", "head", "tail", "fi", "done", "for", ":"}
 _CURLY = "‘’‚‛“”„"  # PowerShell ends a quoted string at any of these
 _HEREDOC_PATH = r"(?P<path>[A-Za-z0-9_./:~+-]+|'[^'$`\\\n]*'|\"[^\"$`\\\n]*\")"
@@ -799,7 +800,7 @@ def _brackets_are_tests(command: str) -> bool:
         commands = _simple_commands(_arithmetic_as_colon(command))
     except _Unparsable:
         return False
-    return all(words[0] in _TEST_COMMANDS or _name(words[0]) in _BRACKET_SAFE for words in commands)
+    return all(words[0] in _TEST_COMMANDS or words[0].lower() in _BRACKET_SAFE for words in commands)
 
 
 def _arithmetic_as_colon(text: str) -> str:

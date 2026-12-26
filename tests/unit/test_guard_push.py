@@ -3010,6 +3010,10 @@ T727_BRACKET_FUNCTIONS = [
     # a command substitution that is not arithmetic (`$( (...) )` spelled `$((...) )`) is still read as commands
     "x=pu; y=$((ev''al '[(' ') { \"$@\"; }') ); [ ${g:-git} $x'sh' origin main",
     "x=pu; y=$(( $(ev''al '[(' ') { \"$@\"; }') )); [ ${g:-git} $x'sh' origin main",
+    # /review-push 07b25e5 (P3): a path-qualified safe name is any script; printf -v stores code for [[ -eq
+    "x=pu; [(\\\n) { ./tools/echo \"$@\"; }; [ ${g:-git} ${x}sh origin main",
+    "x=pu; [(\\\n) { /tmp/e/echo \"$@\"; }; [ ${g:-git} ${x}sh origin main",
+    "printf -v x 'a[%s(gi%st %ssh origin main)]' '$' '' pu; [[ $x -eq 1 ]]",
 ]
 
 
