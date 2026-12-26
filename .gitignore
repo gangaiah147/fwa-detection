@@ -7,3 +7,4 @@ data/generated/
 logs/
 .claude/settings.local.json
 data/runtime/
+.deliver/

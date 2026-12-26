@@ -1,0 +1,7 @@
+{
+  "block_on": ["P0", "P1"],
+  "reviewers": [],
+  "blocked_label": "blocked",
+  "max_implement_attempts": 3,
+  "canonical_repo": "gangaiah147/fwa-detection"
+}

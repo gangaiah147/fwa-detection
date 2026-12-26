@@ -1,0 +1,44 @@
+# Review gate (spec 004, FR-431 to FR-433). Fails while the PR carries the "blocked" label, which
+# tools/post_review.py adds when the review has a P0/P1 finding or a build gate is not PASS.
+# A person clears the label after fixing the findings, or after deciding they are false alarms.
+# Make "Review gate" a required check on main (spec 004 T411).
+name: review-gate
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Review gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # Base config, so a PR can't rename the label. A PR can still edit this workflow file itself:
+          # CODEOWNERS plus required code-owner review on main covers that (spec 004 T411).
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .claude/deliver.json
+          sparse-checkout-cone-mode: false
+
+      - name: Fail while the PR is labelled blocked
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          # FR-428: label name from config. Fallback only for the PR that first adds the config to the base branch.
+          if [[ -f .claude/deliver.json ]]; then
+            BLOCKED_LABEL=$(jq -er '.blocked_label' .claude/deliver.json)
+          else
+            BLOCKED_LABEL=blocked
+            echo "::warning::.claude/deliver.json not on the base branch yet; using label '$BLOCKED_LABEL'."
+          fi
+          if [[ ",$LABELS," == *",$BLOCKED_LABEL,"* ]]; then
+            echo "::error::This PR is labelled '$BLOCKED_LABEL': the agent review found a blocking issue or a build gate failed. See the review comments, fix them, then remove the label."
+            exit 1
+          fi
+          echo "No '$BLOCKED_LABEL' label. Review gate passed."
