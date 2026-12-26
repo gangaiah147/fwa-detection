@@ -13,7 +13,7 @@ Feature 003. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [x] T315 Address Code Review and Build Agent findings (see `review.md`)
 - [ ] T307 First run: merge this feature, confirm CI pushes `sha-<commit>` to GHCR and that the package is public (AC-313-2, FR-334)
 - [ ] T308 Branch protection on `main`: require the `Lint and tests` and `Image build and checks` checks and one approval (FR-312, Article VIII)
-- [ ] T309 Hook that blocks `gh pr merge`, pushes to `main` and mutating `kubectl` commands for the GitOps Agent (FR-325)
+- [~] T309 Hook that blocks `gh pr merge`, pushes to `main` and mutating `kubectl` commands for the GitOps Agent (FR-325). `gh pr merge` and pushes to `main` are blocked by `tools/guard_push.py` (spec 007); mutating `kubectl` is still open
 - [ ] T310 Install Argo CD, apply the Application, deploy the first tag with the GitOps Agent, record status output (AC-326-1)
 - [ ] T311 Exercise each AC once (failing-test PR, rollback PR) and record results in `review.md`
 - [ ] T312 Approve the Article VIII amendment (spec section 7) and bump the constitution to 1.1.0

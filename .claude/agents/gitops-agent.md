@@ -36,7 +36,7 @@ Input: a commit SHA, a tag `sha-<7>`, "latest", or "roll back".
 7. Branch name (FR-323): `deploy/<tag>-<UTC yyyymmddHHMM>`, using `date -u +%Y%m%d%H%M`. If it already exists locally or on `$REMOTE` (`git ls-remote --heads $REMOTE <branch>`), stop. Then `git switch -c <branch> $REMOTE/main`.
 8. Edit the `newTag:` value only, keeping its inline comment. Check that `git diff --stat` shows one file and one changed line (AC-322-1), and that `kubectl kustomize deploy` renders `<newName>:<tag>`.
 9. `git add deploy/kustomization.yaml` (that file only), then commit. Subject: `Deploy <tag>` or `Rollback to <tag>`. Body: one line of reason, `Spec 003 FR-323`, and the commit attribution line your harness requires.
-10. `git push -u $REMOTE <branch>`.
+10. `git push -u <remote> <branch>`, with the literal remote name and branch (no shell variables), as its own command (spec 007, FR-727 and FR-728).
 11. Open the PR: `gh pr create --repo $REPO --base main --head <branch> --title "<commit subject>" --body-file <temp file outside the repo>`. Body (FR-324):
     - Current tag and new tag
     - Commits shipped: `git log --oneline <old sha>..<new sha>` (on rollback, the commits being removed, `<new sha>..<old sha>`). If the old tag is `pending-first-build`, write "first deploy".

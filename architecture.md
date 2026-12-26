@@ -1,8 +1,8 @@
-# Architecture: three agents
+# Architecture: the agents and how they fit
 
-Two agents work at **development time** inside the coding assistant (Code Review Agent, Test Writer Agent). One agent works at **runtime** inside the product (FWA Detection Agent). The dev-time agents never touch claim data or production decisions. They shape and check the code that becomes the FWA Detection Agent.
+The **FWA Detection Agent** runs at **runtime** inside the product. It uses rules, peer statistics and one anomaly model, with no LLM. The other agents work at **development time** in Claude Code or GitHub Actions: Test Writer, Code Review, Build and GitOps, plus the CI AI reviewer. The development-time agents never touch claim data or production decisions. They shape and check the code that becomes the FWA Detection Agent. Dashed lines are optional or not built yet.
 
-## 1. How the three agents relate
+## 1. How the agents relate
 
 ```mermaid
 flowchart TB
@@ -12,49 +12,65 @@ flowchart TB
     TASKS[tasks.md]
   end
 
-  subgraph DEV["Development time (coding assistant, no API key)"]
-    TW["Test Writer Agent<br/>.claude/agents/test-writer.md<br/>writes tests/ only"]
-    DEVR["Developer + AI assistant<br/>/implement"]
-    CR["Code Review Agent<br/>.claude/agents/code-reviewer.md<br/>read-only"]
-    HUM["Human reviewer<br/>approves PR"]
-    CI["CI: tests + detection evals<br/>blocks merge on failure"]
+  subgraph DEV["Development time (Claude Code on the laptop)"]
+    TW["Test Writer Agent<br/>writes tests/ only"]
+    DEVR["Developer + Claude<br/>/implement or /deliver"]
+    CR["Code Review Agent<br/>read-only, P0 to P3"]
+    BA["Build Agent<br/>CI gates locally, read-only"]
+    PP["Review before push (007)<br/>git pre-push hook + Claude push guard"]
+    MEM["claude-mem plugin<br/>optional, local memory"]
   end
 
-  subgraph RUN["Runtime (product, no LLM, no API key)"]
-    FWA["FWA Detection Agent<br/>src/fwa_agent/<br/>rules + peers + anomaly + risk score"]
+  subgraph GH["GitHub"]
+    PRV["PR reviews<br/>/deliver review (blocked)<br/>CI AI review, Groq (ai-blocked)"]
+    COP["Copilot review<br/>advisory, needs Copilot Pro"]
+    CI["CI: lint, tests, image checks"]
+    EVAL["Detection eval gate<br/>001 T060 / 003 T313, not built"]
+    HUM["Person approves and merges"]
+  end
+
+  subgraph RUN["Runtime in Rancher (product, no LLM, no API key)"]
+    FWA["FWA Detection Agent<br/>api container, src/fwa_agent/<br/>rules + peers + anomaly + risk score"]
+    DB[("fwa.db<br/>claims, results, queue,<br/>reference data, live thresholds")]
+    SQLC["db-console sidecar<br/>SQL in browser or terminal"]
     Q[Investigator queue]
     INV[SIU investigator]
     AUD[(Audit log)]
-    MCP["MCP server<br/>read-only tools incl. run_fwa_agent"]
+    MCP["MCP server, run_fwa_agent<br/>001 T040, not built"]
   end
 
   CON --> TW & CR & DEVR
   SPEC --> TW & CR & DEVR
   TASKS --> TW & DEVR
   TW -- "failing tests from ACs" --> DEVR
-  DEVR -- "code change" --> CR
-  CR -- "Blockers / Should fix / Nice to have" --> HUM
-  TW -- "tests + coverage" --> CI
-  HUM -- "approved PR" --> CI
-  CI -- "merged + verified code" --> FWA
+  DEVR -- "code change" --> CR --> BA --> PP
+  MEM -.-> DEVR
+  PP -- "push" --> PRV
+  PRV --> CI --> HUM
+  COP -.-> HUM
+  EVAL -.-> HUM
+  HUM -- "merged code, GitOps PR, Argo CD" --> FWA
 
-  UP[Claim / batch upload<br/>dashboard or API] --> FWA
-  FWA -- "risk score, category, summary" --> Q
+  UP["Claim / batch upload<br/>API"] --> FWA
+  FWA <--> DB
+  SQLC <--> DB
+  FWA -- "risk score, category, reasons" --> Q
   FWA --> AUD
   Q --> INV
   INV -- "Confirmed / Not fraud / Needs info" --> AUD
   INV -. "asks in chat" .-> MCP
-  MCP -. "calls" .-> FWA
-  MCP --> AUD
+  MCP -. "read-only call" .-> FWA
+  MCP -.-> AUD
 ```
 
 | Relationship | Meaning |
 |---|---|
 | Spec -> Test Writer | Every acceptance criterion becomes at least one failing test. |
 | Test Writer -> Developer | Tests define "done" for the task (TDD). |
-| Developer -> Code Review | Every change is reviewed against spec and constitution before a PR. |
-| Code Review -> Human | Agent findings are advice; a person decides. |
-| CI -> FWA Detection Agent | Only code that passes tests and eval gates reaches the runtime agent. |
+| Developer -> Code Review -> Build | Every change is reviewed against spec and constitution, then CI's gates run locally. |
+| Review before push | Nothing leaves the laptop unreviewed: a P0/P1 stops the push (section 10). |
+| PR reviews -> Person | The `/deliver` and CI AI reviews can block a PR; only a person merges. Copilot only comments. |
+| FWA Detection Agent <-> fwa.db | Reference data and thresholds are read from the database on every upload (section 9). |
 | FWA Detection Agent -> Investigator | The agent flags and explains; the investigator decides. |
 
 ## 2. FWA Detection Agent pipeline (runtime)
@@ -100,11 +116,12 @@ sequenceDiagram
   Dev->>AI: /implement T0xx
   AI-->>Dev: Code change, tests pass
   Dev->>CR: Review the change
-  CR-->>Dev: Blockers / Should fix / Nice to have
-  Dev->>Dev: Fix blockers, /review records findings
-  Dev->>Rev: Open PR with eval table
+  CR-->>Dev: Findings P0 to P3
+  Dev->>Dev: Fix P0/P1, /review records findings
+  Dev->>Dev: git push: pre-push review (spec 007)
+  Dev->>Rev: Open PR (/deliver and CI AI review comment on it)
   Rev->>CI: Approve
-  CI-->>Rev: Tests + evals pass, merge allowed
+  CI-->>Rev: Lint, tests and image checks pass, merge allowed (eval gate planned)
 ```
 
 ## 4. Runtime sequence
@@ -234,3 +251,44 @@ flowchart LR
 | `config_repo.py` | `config_values` (live thresholds), `config_versions` (snapshots behind `<version>+db.<N>`) |
 
 `claim_lines`, `results`, `decisions` and `config_versions` are append-only (triggers). A pod restart reseeds from Git.
+
+## 10. Review before push (spec 007)
+
+Specs 004 and 005 review a change after it reaches GitHub. Spec 007 reviews it before it leaves the laptop. Two hooks do this, and the PR reviews are unchanged. Spec: [specs/007-pre-push-review/spec.md](specs/007-pre-push-review/spec.md).
+
+```mermaid
+flowchart TB
+  C[Commit] --> P{"How is it pushed?"}
+  P -- "developer runs git push" --> H["git pre-push hook<br/>.githooks/pre-push -> tools/pre_push.py"]
+  P -- "Claude runs git push" --> G["Claude Code PreToolUse hook<br/>Bash and PowerShell tools<br/>tools/guard_push.sh -> guard_push.py"]
+  G -- "push to main or gh pr merge" --> NO[Always blocked]
+  G -- "no reviewed marker for HEAD" --> RV["Run code-reviewer<br/>/review-push or /deliver<br/>writes .deliver/reviewed/sha.json"]
+  RV --> G
+  G -- "marker allows push" --> H
+  H -- "commit has a marker" --> PUSH[Push]
+  H -- "no marker" --> L["tools/ci_review.py --local<br/>same Groq model, skill, hard rules"]
+  L -- "P0/P1" --> STOP["Push stopped<br/>fix, or --no-verify"]
+  L -- "clean" --> PUSH
+  L -- "no key or LLM error" --> W["on_error: warn (push)<br/>or block"]
+  PUSH --> PR["PR: /deliver review + CI AI review<br/>(+ Copilot review, advisory, optional)"]
+  PR --> HUM[Person merges]
+```
+
+| Reviewer | Where it runs | When | Can block |
+|---|---|---|---|
+| Pre-push review (007) | Laptop, git hook | Every `git push` of unreviewed commits | The push (P0/P1); `--no-verify` skips it |
+| Claude push guard (007) | Claude Code hook (Bash and PowerShell tools) | Every `git push`, `gh pr merge` or `gh api` merge Claude tries, including inside `bash -c`, `$( )` and wrappers | Claude's push until the code-reviewer runs; always blocks pushes to `main` and merges |
+| `/deliver` Code Review Agent (004) | Claude Code | `/deliver` runs | The PR: label `blocked`, stays draft |
+| CI AI review (005) | GitHub Actions | Every PR update | The PR: label `ai-blocked` |
+| Copilot review | GitHub | Every PR, when enabled on a paid plan | Nothing; comments only |
+
+## 11. Developer tooling
+
+| Tool | Purpose | Where |
+|---|---|---|
+| Claude Code agents | Test Writer, Code Review, Build, GitOps | `.claude/agents/` |
+| Claude Code skills | `github-code-review` (P0 to P3), Spec Kit skills | `.claude/skills/` |
+| Commands | `/deliver`, `/implement`, `/review`, `/review-push` and the SDD steps | `.claude/commands/` |
+| Hooks | Push guard (spec 007) | `.claude/settings.json` |
+| claude-mem (optional) | Memory across sessions; local SQLite, local worker | Plugin `claude-mem@thedotmack`; [docs/dev/claude-mem.md](docs/dev/claude-mem.md) |
+| GitHub Copilot (optional) | Chat uses `.github/copilot-instructions.md`; PR review needs Copilot Pro or Pro+ | [specs/007-pre-push-review/quickstart.md](specs/007-pre-push-review/quickstart.md) |

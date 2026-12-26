@@ -15,5 +15,12 @@
     "blocked_label": "ai-blocked",
     "truncation_severity": "P1",
     "exclude_paths": ["data/*", "samples/*", "*.csv", "*.jsonl", ".env*", "*.lock"]
+  },
+  "pre_push": {
+    "block_on": ["P0", "P1"],
+    "on_error": "warn",
+    "max_diff_chars": 8000,
+    "truncation_severity": "P2",
+    "default_base": "origin/main"
   }
 }

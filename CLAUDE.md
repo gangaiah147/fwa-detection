@@ -33,6 +33,8 @@ Every same-repo PR also gets the **CI Review Agent** (spec 005): the `AI review`
 
 Steps 2 to 5, plus the draft PR and the PR review comments, run in one command: `/deliver <NNN-feature> <task id>` (spec 004). It blocks the PR (label `blocked`, failing `Review gate` check) on any finding in `block_on` or a failed build gate. Settings: `.claude/deliver.json`.
 
+**Review before push** (spec 007): run `bash tools/install_hooks.sh` once per clone. The git `pre-push` hook runs `tools/ci_review.py --local` on unpushed commits (your own `GROQ_API_KEY` in your shell) and stops the push on P0/P1; `git push --no-verify` skips it once. In Claude Code, the `PreToolUse` hook `tools/guard_push.py` (`.claude/settings.json`) blocks `git push` until the code-reviewer has reviewed HEAD (`/review-push`, or `/deliver`), and always blocks pushes to `main` and `gh pr merge`. A command that mentions push must use plain syntax (FR-727): run `git push` on its own, and commit a message that mentions push with `git commit -F <file>`. GitHub Copilot review is optional and advisory (needs Copilot Pro); claude-mem is an optional memory plugin: [docs/dev/claude-mem.md](docs/dev/claude-mem.md).
+
 ## Code review standard
 The **code-reviewer** agent follows the team skill `.claude/skills/github-code-review/SKILL.md` (severities P0 to P3), plus the constitution and spec checks in its definition.
 
