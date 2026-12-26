@@ -208,9 +208,12 @@ def commentable_lines(patch: str | None) -> set[int]:
     return lines
 
 
-def is_blocked(findings: Iterable[Finding], build: BuildReport, config: DeliverConfig) -> bool:
-    """Blocked if any finding is in block_on, or the build or any gate is not PASS (FR-422)."""
-    if build.overall != "PASS" or any(g.result != "PASS" for g in build.gates):
+def is_blocked(findings: Iterable[Finding], build: BuildReport | None, config: DeliverConfig) -> bool:
+    """Blocked if any finding is in block_on, or the build or any gate is not PASS (FR-422).
+
+    build is None for the CI reviewer, whose build gates are separate checks (spec 005 FR-507).
+    """
+    if build is not None and (build.overall != "PASS" or any(g.result != "PASS" for g in build.gates)):
         return True
     return any(f.severity in config.block_on for f in findings)
 
@@ -226,50 +229,61 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def _comment_body(f: Finding) -> str:
+DEFAULT_HEADING = "Agent review"
+DEFAULT_FOOTER = "Code Review Agent (github-code-review skill)"
+
+
+def _comment_body(f: Finding, footer: str = DEFAULT_FOOTER) -> str:
     parts = [f"**[{f.severity}] {f.title}**", "", f"**What is wrong:** {f.what}"]
     if f.defect_lines:
         parts += ["", "**Lines of defect:**", _fence(f.defect_lines)]
-    parts += ["", f"**Suggested fix:** {f.fix}", "", "_Code Review Agent (github-code-review skill)_"]
+    parts += ["", f"**Suggested fix:** {f.fix}", "", f"_{footer}_"]
     return "\n".join(parts)
 
 
-def _review_body(blocked: bool, findings: list[Finding], off_diff: list[Finding], build: BuildReport,
-                 config: DeliverConfig) -> str:
+def _review_body(blocked: bool, findings: list[Finding], off_diff: list[Finding], build: BuildReport | None,
+                 config: DeliverConfig, heading: str, footer: str) -> str:
     verdict = "BLOCKED" if blocked else "CLEAN: ready for human review"
     counts = " | ".join(f"{s}: {sum(f.severity == s for f in findings)}" for s in SEVERITIES)
     block_on = ", ".join(s for s in SEVERITIES if s in config.block_on) or "none"
     parts = [
-        f"## Agent review: {verdict}",
+        f"## {heading}: {verdict}",
         "",
         f"Findings: {counts}. Blocking severities (`block_on` in `.claude/deliver.json`): {block_on}.",
-        "",
-        f"### Build Agent at `{build.sha}`: {build.overall}",
-        "",
-        "| Gate | Result | Evidence |",
-        "|---|---|---|",
     ]
-    parts += [f"| {_cell(g.gate)} | {g.result} | {_cell(g.evidence)} |" for g in build.gates]
+    if build is not None:
+        parts += [
+            "",
+            f"### Build Agent at `{build.sha}`: {build.overall}",
+            "",
+            "| Gate | Result | Evidence |",
+            "|---|---|---|",
+        ]
+        parts += [f"| {_cell(g.gate)} | {g.result} | {_cell(g.evidence)} |" for g in build.gates]
     if off_diff:
         parts += ["", "### Findings not on a changed line", ""]
         for f in off_diff:
             where = f"`{f.file}:{f.line}`" if f.line is not None else f"`{f.file}`"
-            parts += [f"- {where}", "", "  " + _comment_body(f).replace("\n", "\n  "), ""]
+            parts += [f"- {where}", "", "  " + _comment_body(f, footer).replace("\n", "\n  "), ""]
     parts += ["", ARTICLE_VIII_LINE]
     return "\n".join(parts)
 
 
-def build_review(findings: list[Finding], build: BuildReport, patches: dict[str, str | None],
-                 config: DeliverConfig) -> dict[str, Any]:
-    """One COMMENT review: inline comments on diff lines, every other finding in the body (FR-423, FR-424)."""
+def build_review(findings: list[Finding], build: BuildReport | None, patches: dict[str, str | None],
+                 config: DeliverConfig, *, heading: str = DEFAULT_HEADING,
+                 footer: str = DEFAULT_FOOTER) -> dict[str, Any]:
+    """One COMMENT review: inline comments on diff lines, every other finding in the body (FR-423, FR-424).
+
+    build None omits the Build Agent table; heading and footer name the reviewer (spec 005 FR-507).
+    """
     commentable = {path: commentable_lines(patch) for path, patch in patches.items()}
     comments, off_diff = [], []
     for f in sorted(findings, key=lambda x: SEVERITIES.index(x.severity)):
         if f.line is not None and f.line in commentable.get(f.file, set()):
-            comments.append({"path": f.file, "line": f.line, "side": "RIGHT", "body": _comment_body(f)})
+            comments.append({"path": f.file, "line": f.line, "side": "RIGHT", "body": _comment_body(f, footer)})
         else:
             off_diff.append(f)
-    body = _review_body(is_blocked(findings, build, config), findings, off_diff, build, config)
+    body = _review_body(is_blocked(findings, build, config), findings, off_diff, build, config, heading, footer)
     return {"event": "COMMENT", "body": body, "comments": comments}
 
 
@@ -333,6 +347,19 @@ class GitHub:
         out = self._run(["gh", "pr", "view", str(pr), "--repo", self.repo, "--json", "isDraft,labels"], None)
         data = json.loads(out)
         return bool(data["isDraft"]), frozenset(label["name"] for label in data.get("labels") or [])
+
+    def add_label(self, pr: int, label: str) -> None:
+        """Add one label if absent. Touches nothing else on the PR (spec 005 FR-508)."""
+        _, labels = self.pr_state(pr)
+        if label not in labels:
+            self._run(["gh", "label", "create", label, "--repo", self.repo, "--color", LABEL_COLOR, "--force"], None)
+            self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--add-label", label], None)
+
+    def remove_label(self, pr: int, label: str) -> None:
+        """Remove one label if present. Touches nothing else on the PR (spec 005 FR-508)."""
+        _, labels = self.pr_state(pr)
+        if label in labels:
+            self._run(["gh", "pr", "edit", str(pr), "--repo", self.repo, "--remove-label", label], None)
 
     def mark_blocked(self, pr: int, label: str) -> None:
         """Label the PR and put it in draft, changing only what differs (FR-425, AC-425-1)."""

@@ -28,6 +28,8 @@ Read `.specify/memory/constitution.md` before any change. The feature specs in `
 6. A person reviews the agent findings and approves the PR.
 7. Mark the task done in `tasks.md`.
 
+Every same-repo PR also gets the **CI Review Agent** (spec 005): the `AI review` job in `.github/workflows/review-gate.yml` runs `tools/ci_review.py`, which sends the diff to the LLM set in `.claude/deliver.json` `ci_review` (Groq by default; key in the `GROQ_API_KEY` repo secret) and posts P0 to P3 findings. It owns the label `ai-blocked`. This is CI tooling only; the product still uses no LLM.
+
 Steps 2 to 5, plus the draft PR and the PR review comments, run in one command: `/deliver <NNN-feature> <task id>` (spec 004). It blocks the PR (label `blocked`, failing `Review gate` check) on any finding in `block_on` or a failed build gate. Settings: `.claude/deliver.json`.
 
 ## Code review standard
