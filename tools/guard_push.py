@@ -19,6 +19,7 @@ such as `env`, `command` and `sudo` are skipped. Standard library only. Develope
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -79,7 +80,7 @@ _GLOB_CHARS = "*?[{"
 _ENCODED_FLAG = "-encodedcommand"  # pwsh -EncodedCommand and its prefixes, such as -e, -enc
 # FR-727 (h): in a command that is not plain, these may carry a git word; any other command with one is blocked
 _READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "dir", "cat", "type", "head", "tail",
-                       "wc", "find", "test", "[", "which", "whereis", "file", "stat", "uniq", "cut",
+                       "wc", "find", "test", "[", "[[", "which", "whereis", "file", "stat", "uniq", "cut",
                        "mkdir", "md", "cd", "select-string", "sls", "get-command", "gcm", "get-childitem", "gci",
                        "get-content", "gc", "get-item", "gi", "test-path", "resolve-path", "write-output",
                        "write-host", "set-location", "sl"}
@@ -96,6 +97,19 @@ _RUN_ONLY_FLAGS = ("--receive-pack", "--exec")  # FR-723: run a command on this 
 _REPO_OPTIONS = ("-C", "--git-dir", "--work-tree")
 _CONFIG_OPTION = re.compile(r"(?<![\w-])(?:-c|--config-env)(?![\w-])")
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+# FR-727 (i): data the shell can't run, in three exact forms
+_TEST_COMMANDS = {"[", "[["}  # in Bash a test, not a glob in a command name
+_CURLY = "‘’‚‛“”„"  # PowerShell ends a quoted string at any of these
+_HEREDOC_PATH = r"(?P<path>[A-Za-z0-9_./:~+-]+|'[^'$`\\\n]*'|\"[^\"$`\\\n]*\")"
+_HEREDOC_DELIM = r"<<(?P<strip>-?)[ \t]*(?P<q>['\"])(?P<delim>[A-Za-z0-9_]+)(?P=q)"
+_CAT_TO_FILE = (re.compile(rf"[ \t]*cat[ \t]+>>?[ \t]*{_HEREDOC_PATH}[ \t]+{_HEREDOC_DELIM}[ \t]*", re.ASCII),
+                re.compile(rf"[ \t]*cat[ \t]+{_HEREDOC_DELIM}[ \t]+>>?[ \t]*{_HEREDOC_PATH}[ \t]*", re.ASCII))
+# git, hook, guard and marker state: writing these could change what a later push does. `~` is refused too: it
+# reaches the home folder, and Windows 8.3 short names such as GIT~1 reach any of these folders.
+_GUARDED_FOLDER = re.compile(r"(?:^|[/'\"])\.(?:git|githooks|deliver|claude)(?:[/'\"]|$)|\.gitconfig|\.config/git"
+                             r"|guard_push|~", re.IGNORECASE)
+_GH_PR_TEXT = re.compile(r"\s*gh[ \t]+pr[ \t]+(?:create|edit)(?![^ \t])")
+_LITERAL_STRING = re.compile(rf"'[^'\n{_CURLY}]*'|\"[^\"$`\\\n{_CURLY}]*\"")
 
 GitRunner = Callable[[list[str]], str]
 
@@ -646,13 +660,42 @@ def _reviewed(root: Path, head_sha: str | None) -> bool:
     return isinstance(marker, dict) and marker.get("allow_push") is True
 
 
-def _strict_text_verdict(command: str) -> tuple[bool, str | None]:
-    """FR-727 (a) and (b): (strict mode?, reason to block)."""
+def _strict_text_verdict(command: str, judged: str) -> tuple[bool, str | None]:
+    """FR-727 (a) and (b): (strict mode?, reason to block). `judged` is the command with FR-727 (i) data set aside."""
     norm = command.translate(_NORMALIZE)
     if not (_PUSH_WORD.search(norm) or _DASHED_PUSH.search(norm)
             or (_GH_WORD.search(norm) and "merge" in norm.lower())):
         return False, None
-    return True, _strict_reason(command, norm)
+    return True, _strict_reason(judged, judged.translate(_NORMALIZE))
+
+
+def _heredoc_to_file(command: str) -> bool:
+    """FR-727 (i): Bash `cat > FILE <<'DELIM'`, a body, then DELIM as the last line. Bash expands nothing in a body
+    under a quoted delimiter, and the file is written, not run, so the body is data whatever it holds."""
+    first, newline, body = command.partition("\n")
+    if not newline:
+        return False
+    match = next((m for m in (p.fullmatch(first.rstrip("\r")) for p in _CAT_TO_FILE) if m), None)
+    path = match.group("path") if match else ""
+    if match is None or _GUARDED_FOLDER.search(path) or _GUARDED_FOLDER.search(posixpath.normpath(path.strip("'\""))):
+        return False
+    lines = [line.rstrip("\r") for line in body.split("\n")]
+    while lines and not lines[-1].strip():
+        lines.pop()  # blank lines after the delimiter are empty commands
+    if match.group("strip"):
+        lines = [line.lstrip("\t") for line in lines]
+    delim = match.group("delim")
+    return bool(lines) and lines[-1] == delim and delim not in lines[:-1]  # nothing runs after the body
+
+
+def _gh_pr_data(command: str) -> str:
+    """FR-727 (i): `gh pr create`/`gh pr edit` with its literal strings set aside (replaced by ''), when the text
+    left is that one command. Otherwise the command unchanged. With no backslash, backtick or curly quote anywhere,
+    the quotes pair up the same way for the shell and for this pattern."""
+    if not _GH_PR_TEXT.match(command) or any(c in command for c in "\\`" + _CURLY):
+        return command
+    rest = _LITERAL_STRING.sub("''", command)
+    return command if any(c in rest for c in ";&|<>\r\n") else rest
 
 
 def _strict_reason(command: str, norm: str) -> str | None:
@@ -751,7 +794,10 @@ def _alone(command: str, powershell: bool) -> bool:
 def check(command: str, head_sha: str | None, root: Path, current_branch: str | None = None,
           shell: str = "Bash") -> str | None:
     """The reason to block this shell command, or None to allow it."""
-    strict, reason = _strict_text_verdict(command)
+    if shell == "Bash" and _heredoc_to_file(command):
+        return None  # FR-727 (i): only writes a file from a body Bash does not expand
+    judged = _gh_pr_data(command)  # FR-727 (i): a PR title or body in literal quotes is data
+    strict, reason = _strict_text_verdict(command, judged)
     if reason:
         return reason
     try:
@@ -763,10 +809,10 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if _FALLBACK_PUSH.search(raw):  # can't read its destination, so it counts as main (fail closed)
             return NO_MAIN
         return None
-    plain = bool(_PLAIN.fullmatch(command))
+    plain = bool(_PLAIN.fullmatch(judged))
     if not strict and any(t == "push" for words in commands for word in words for t in _tokens(word)):
         strict = True  # FR-727: a decoded word such as $'pu\x73h' holds push
-        reason = _strict_reason(command, command.translate(_NORMALIZE))
+        reason = _strict_reason(judged, judged.translate(_NORMALIZE))
         if reason:
             return reason
     needs_review = False
@@ -784,8 +830,9 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return NO_MERGE
         if _encoded_command(words):
             return NO_COMPUTED  # FR-727 (g): encoded text the guard can't read
-        if not plain and any(c in words[0] for c in "*?["):
-            return NO_COMPUTED  # FR-727 (h): a glob in a command name, such as gi?-push
+        bash_test = shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
+        if not plain and not bash_test and any(c in words[0] for c in "*?["):
+            return NO_COMPUTED  # FR-727 (h): a glob in a command name, such as gi?-push (not the Bash test `[`)
         if strict and _hidden_push_or_merge(words):
             return NO_PLAIN
         if name != "git":

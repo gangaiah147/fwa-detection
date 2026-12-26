@@ -26,4 +26,14 @@ PASS 7 of 7: lint, 1605 tests (97% coverage), image `fwa-agent:local-007`, eval 
 | 2026-12-21 | Code Review Agent (recheck) | [P2] Double-quoted Windows backslash path to `git.exe` not recognized (`tools/guard_push.py`) | P2 | | Fixed (round 3) |
 | 2026-12-21 | Code Review Agent (recheck) | [P2] PowerShell backtick or unparsable input let an unreviewed push through; `iex`/`Invoke-Expression` not checked (`tools/guard_push.py`) | P2 | | Fixed (round 3) |
 
+## T727: guard false positives (working tree on d1dced5, 2026-12-26)
+
+Three false positives found while opening PR #5: a Bash `[`/`[[` test read as a glob command name, a `cat > file <<'EOF'` heredoc mentioning push, and a `gh pr create` title with `(` or `,`. Fixed by FR-727 (i). Tests: 1153 guard tests pass, ruff clean; the reviewer's full run was 2726 passed.
+
+| Date | Source | Finding | Severity | Real bug? | Status |
+|---|---|---|---|---|---|
+| 2026-12-26 | Code Review Agent | [P1] The `[` test exemption also applied in PowerShell, where `[ System.Diagnostics.Process ]::Start('git', 'pu'+'sh origin main')` runs a computed push to main; a regression of a closed path (`tools/guard_push.py:831`) | P1 | | Fixed (recheck) |
+| 2026-12-26 | Code Review Agent | [P3] Heredoc protected-path check missed 8.3 short names (`GIT~1`), `~`, `.config/git` and the guard's own files (`tools/guard_push.py:27`) | P3 | | Fixed (recheck) |
+| 2026-12-26 | Code Review Agent (recheck) | [P3] `.config/./git` and `.config//git` spellings got past the path check (`tools/guard_push.py:27`) | P3 | | Fixed (path normalized before matching; not rechecked by the agent) |
+
 Known limits of a client-side guard (recheck note, not findings): variables in a destination now count as main, but `xargs`, git aliases (`git -c alias.p=push p ...`) and `pwsh -EncodedCommand` are not followed. Branch protection on `main` (003 T308) stays the control of record.

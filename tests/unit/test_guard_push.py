@@ -28,6 +28,14 @@ New-Item/Set-Item with no alias: or function: path (so try {}, ., Invoke-Command
 (`--split-str=`, `--s=`); the NO_ALONE message names --exec-path and ./git. No earlier test changed outcome; the
 T721 "mentions git" docstrings now state the read-only rule.
 
+T727 (FR-727 (i), AC-727-2): data the shell can't run is judged as data in three exact forms. A Bash
+`cat > FILE <<'DELIM'` heredoc (quoted delimiter, plain FILE not under .git or .deliver, delimiter line last) is
+allowed whatever its body holds; a `gh pr create`/`gh pr edit` title in plain quotes may hold `(`, `,`, `#` or `!`
+in Bash and PowerShell; a `[`/`[[` test is not a glob command name under (h). An unquoted delimiter, a pipe, a
+second command, a backslash or curly quote, or a substitution in the title gets no exemption. No earlier test
+changed outcome: the `git commit -F -` heredocs (HEREDOC_COMMIT, HEREDOC_COMMIT_UNQUOTED) are not a `cat` heredoc
+and stay NO_PLAIN.
+
 Acceptance criteria: AC-722-1, AC-723-1, AC-724-1 (revised after the 007 code review: PowerShell tool, quoting,
 wrappers, current-branch resolution, `gh api` merges, `--signed`, unbalanced quotes, tools/guard_push.sh).
 
@@ -2808,3 +2816,170 @@ def test_ac_727_1_t726_subscript_code_still_computed(tmp_path: Path) -> None:
     """AC-727-1 / FR-727 (h): a quoted Bash subscript with code is still NO_COMPUTED."""
     command = "x='a[$(git $(echo pu)sh origin main)]'; echo $((x))"
     assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_COMPUTED
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T727: FR-727 (i), data the shell can't run is judged as data (AC-727-2)
+# ---------------------------------------------------------------------------------------------------------------
+
+# A body that would be code anywhere else: a backtick, `(`, a substitution that pushes to main, and `#`.
+T727_BODY = "Run `git push` (after review)\n$(git push origin main)\n# heading\n"
+
+T727_HEREDOCS_ALLOWED = [
+    "cat > x.md <<'EOF'\n" + T727_BODY + "EOF",
+    'cat > x.md <<"EOF"\n' + T727_BODY + "EOF",
+    "cat > x.md <<-'EOF'\n" + T727_BODY + "EOF",
+    "cat <<'EOF' > \"out dir/x.md\"\n" + T727_BODY + "EOF",
+    "cat >> x.md <<'EOF'\n" + T727_BODY + "EOF",
+    # Edge: only blank lines after the delimiter line still count as "the delimiter line is the last line".
+    "cat > x.md <<'EOF'\n" + T727_BODY + "EOF\n\n",
+]
+
+T727_TESTS_ALLOWED = [
+    "start=$(date +%s); while [ $(( $(date +%s) - start )) -lt 30 ]; do sleep 1; done",
+    'if [ "$(curl -s x)" = ok ]; then echo y; fi',
+    'body=$(curl -s x); [[ "$body" == *ok* ]] && echo y',
+]
+
+T727_GH_TITLES_ALLOWED = [
+    'gh pr create --base a --head b --title "007: review before every push (FR-701, FR-742)" --body-file x.md',
+    "gh pr create --base a --head b --title '007: review before every push (FR-701, FR-742)' --body-file x.md",
+    "gh pr edit 5 --title 'push guard: fix #3!'",
+]
+
+T727_BASH_BLOCKED_NOT_PLAIN = [
+    # Unquoted delimiter: Bash expands the body, so no exemption.
+    "cat > x.md <<EOF\nrun git push origin feature\nEOF",
+    # The delimiter line is not the last line: a real push follows the heredoc.
+    "cat > x.md <<'EOF'\nnotes\nEOF\ngit push origin main",
+    # A pipe into a shell runs the body.
+    "cat <<'EOF' | bash\ngit push origin main\nEOF",
+    # Targets under .git or .deliver (case ignored) are never exempt.
+    "cat > .git/config <<'EOF'\n[remote \"origin\"]\n\tpush = refs/heads/main\nEOF",
+    "cat > .GIT/hooks/pre-push <<'EOF'\ngit push origin main\nEOF",
+    "cat > .deliver/reviewed/x.json <<'EOF'\n{\"note\": \"git push origin main\"}\nEOF",
+    # A backslash anywhere in a gh pr create command ends the title exemption. The AC's literal example
+    # `gh pr create --title a\"b (c) \"` has no push word, so strict mode would not turn on; the title here adds
+    # one so the case tests the exemption rather than strict mode.
+    'gh pr create --title a\\"b (c) push\\"',
+]
+
+T727_BOTH_BLOCKED_NOT_PLAIN = [
+    "gh pr create --title \"x (y)\"; git push origin feature",
+    # The AC's literal example `gh pr create --title "a (b)" | tee log` has no push word; one is added so strict
+    # mode turns on and the pipe is what denies the exemption.
+    'gh pr create --title "push a (b)" | tee log',
+]
+
+T727_SUBSTITUTION_TITLE = 'gh pr create --title "$(git push origin main)"'
+
+T727_CURLY_QUOTE_TITLE = "gh pr create --title \"a” ; git push origin main ; “b\""
+
+
+@pytest.mark.parametrize("command", T727_HEREDOCS_ALLOWED)
+def test_ac_727_2_quoted_cat_heredoc_allowed(tmp_path: Path, command: str) -> None:
+    """AC-727-2 / FR-727 (i): a Bash `cat > FILE <<'EOF'` heredoc (also <<"EOF", <<-'EOF', a quoted FILE with a
+    space, >>) whose body holds a backtick, `(`, `$(git push origin main)` and `#` is allowed with a marker; the
+    body is data and the file is written, not run."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+    assert guard(tmp_path, command, tool="Bash") == 0
+
+
+@pytest.mark.parametrize("command", T727_TESTS_ALLOWED)
+def test_ac_727_2_bracket_test_not_a_glob_command_allowed(tmp_path: Path, command: str) -> None:
+    """AC-727-2 / FR-727 (i) third form: a `[` or `[[` test is not a glob command name under (h), and `[[` is
+    read-only like `[`; a polling loop, an if test and a [[ match are allowed in Bash with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
+    assert guard(tmp_path, command, tool="Bash") == 0
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T727_GH_TITLES_ALLOWED)
+def test_ac_727_2_gh_pr_title_with_punctuation_allowed(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-727-2 / FR-727 (i) second form: a gh pr create or gh pr edit title in plain double or single quotes may
+    hold `(`, `,`, `#` or `!` and mention push; allowed with a marker through Bash and PowerShell."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is None
+    assert guard(tmp_path, command, tool=tool) == 0
+
+
+@pytest.mark.parametrize("command", T727_BASH_BLOCKED_NOT_PLAIN)
+def test_ac_727_2_bash_forms_without_exemption_blocked(tmp_path: Path, command: str,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """AC-727-2 / FR-727 (i) negative: an unquoted delimiter, a push line after the delimiter, a pipe into bash, a
+    .git or .deliver target, and a backslash in a gh pr create title get no exemption; NO_PLAIN in Bash even with
+    a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool="Bash") == 2
+    assert guard_push.NO_PLAIN in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+@pytest.mark.parametrize("command", T727_BOTH_BLOCKED_NOT_PLAIN)
+def test_ac_727_2_gh_title_with_second_command_or_pipe_blocked(tmp_path: Path, command: str, tool: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: a gh pr create title followed by `; git push ...` or piped to tee leaves
+    `;` or `|` outside the quoted strings, so the exemption does not apply; NO_PLAIN with a marker through Bash and
+    PowerShell."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) == guard_push.NO_PLAIN
+    assert guard(tmp_path, command, tool=tool) == 2
+
+
+@pytest.mark.parametrize("tool", SHELL_TOOLS)
+def test_ac_727_2_gh_title_with_substitution_blocked(tmp_path: Path, tool: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: a double-quoted title holding `$` is not set aside, so
+    `gh pr create --title "$(git push origin main)"` is blocked with a marker through Bash and PowerShell (any
+    reason)."""
+    write_marker(tmp_path)
+    assert guard_push.check(T727_SUBSTITUTION_TITLE, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell=tool) is not None
+    assert guard(tmp_path, T727_SUBSTITUTION_TITLE, tool=tool) == 2
+
+
+def test_ac_727_2_powershell_curly_quote_title_blocked(tmp_path: Path) -> None:
+    """AC-727-2 / FR-727 (i) negative: a curly quote anywhere in a gh pr create command ends the title exemption,
+    so a title that closes with a curly quote and chains `git push origin main` is NO_PLAIN in PowerShell with a
+    marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(T727_CURLY_QUOTE_TITLE, HEAD_SHA, tmp_path, FEATURE_BRANCH,
+                            shell="PowerShell") == guard_push.NO_PLAIN
+    assert guard(tmp_path, T727_CURLY_QUOTE_TITLE, tool="PowerShell") == 2
+
+
+# T727 review round 1 (P1): in PowerShell `[ Type ]::Method()` is a .NET call, not a test, so the `[` exemption
+# is Bash only. These were NO_COMPUTED before T727 and must stay so.
+T727_PS_TYPE_LITERALS = [
+    "[ System.Diagnostics.Process ]::Start('git', 'pu'+'sh origin main')",
+    '[ Diagnostics.Process ]::Start("git", "pu"+"sh origin main")',
+    "[ Diagnostics.Process ]::Start('cmd', '/c gi'+'t pu'+'sh origin main')",
+]
+
+
+@pytest.mark.parametrize("command", T727_PS_TYPE_LITERALS)
+def test_ac_727_2_powershell_type_literal_still_computed(tmp_path: Path, command: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: the `[`/`[[` test exemption applies only in Bash. A PowerShell type literal
+    written as `[ Type ]::Start(...)` that builds a push is NO_COMPUTED with a marker."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="PowerShell") == guard_push.NO_COMPUTED
+    assert guard(tmp_path, command, tool="PowerShell") == 2
+
+
+# T727 review round 1 (P3): the heredoc exemption refuses git, hook, guard and marker state, the home folder and
+# Windows 8.3 short names (`~`), whatever case.
+T727_PROTECTED_TARGETS = [".claude/settings.json", "a/.githooks/pre-push", "x/.gitconfig", "~/.gitconfig",
+                          "~/.bashrc", "GIT~1/hooks/pre-push", "DELIVE~1/reviewed/x.json", "tools/guard_push.py",
+                          "tools/guard_push.sh", "h/.config/git/config", "'a/.Claude/x'",
+                          "h/.config/./git/config", "h/.config//git/config"]  # recheck P3: path spellings
+
+
+@pytest.mark.parametrize("target", T727_PROTECTED_TARGETS)
+def test_ac_727_2_heredoc_to_protected_target_blocked(tmp_path: Path, target: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: `cat > FILE <<'EOF'` with a push body gets no exemption when FILE is under
+    .claude, .githooks or .config/git, is a .gitconfig or a guard_push file, or holds `~`; it is NO_PLAIN with a
+    marker."""
+    write_marker(tmp_path)
+    command = f"cat > {target} <<'EOF'\ngit push origin main\nEOF"
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") == guard_push.NO_PLAIN
+    assert guard(tmp_path, command) == 2

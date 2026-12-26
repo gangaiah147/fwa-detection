@@ -27,6 +27,7 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 - [~] T724 Fix fourteenth-review P1: a word holding `$(` or a backtick ends the read-only exemption (Bash `printf -v`/`test -v` array subscripts); `git` matched inside a word (`let`, `declare`, `unset`, `read`); PowerShell `$b=git ...` read as a git command; expression-built New-Item paths named in section 9 (FR-727)
 - [~] T725 Fix fifteenth-review P1s: any non-git command (assignments included) with quoted substitution text left after the lexer's placeholders is blocked (subscript held in a variable, `g""it` inside a subscript); in-word git match narrowed to code starts and the lexer's `$(...)` placeholder no longer ends the read-only exemption (FR-727)
 - [~] T726 Rescope after the sixteenth review (person's decision): the quoted-code rule applies only in Bash and only inside an array subscript `[`, so gh bodies, grep and sed patterns are not blocked; shell-run environment values (GIT_EXTERNAL_DIFF, GIT_EDITOR, GIT_SSH_COMMAND and the like), heredoc and here-string bodies, and code stored as data for `$((x))` named in section 9; branch protection (003 T308) is the control of record (FR-727)
+- [~] T727 Fix guard false positives found while opening PR #5: a `[`/`[[` test read as a glob command name; a `cat > file <<'EOF'` heredoc and a `gh pr create`/`gh pr edit` title with `(` or `,` blocked as not plain (FR-727 (i); AC-727-2)
 - [ ] T709 When on Copilot Pro or Pro+: a person turns on the Copilot review ruleset (quickstart section 5)
 
 ## Traceability
@@ -35,5 +36,5 @@ Feature 007. Status: `[ ]` todo, `[~]` in progress, `[x]` done.
 |---|---|
 | FR-701 to FR-703, FR-711 | T702, T703 |
 | FR-712 to FR-715 | T702, T704 |
-| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720, T721, T722, T723, T724, T725, T726 |
+| FR-721 to FR-728 | T702, T705, T710, T711, T712, T713, T714, T715, T716, T717, T718, T719, T720, T721, T722, T723, T724, T725, T726, T727 |
 | FR-731, FR-732, FR-741, FR-742 | T702, T706, T708, T709 |
