@@ -100,6 +100,10 @@ _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 # FR-727 (i): data the shell can't run, in three exact forms
 # In Bash a test, not a glob in a command name. Not read-only under (h): Bash can define a function named `[`.
 _TEST_COMMANDS = {"[", "[["}
+# FR-727 (i): text that could make `[` something other than the test builtin within the same command: a function
+# definition `name()` or `function name`, an alias, eval, source or `.`, enable (turns a builtin off) or a PATH change
+_BRACKET_REDEFINED = re.compile(r"\(\s*\)|(?<![\w-])(?:function|alias|eval|source|enable)(?![\w-])"
+                                r"|(?:^|[\s;&|(){}])\.[ \t]|PATH=", re.IGNORECASE)
 _CURLY = "‘’‚‛“”„"  # PowerShell ends a quoted string at any of these
 _HEREDOC_PATH = r"(?P<path>[A-Za-z0-9_./:~+-]+|'[^'$`\\\n]*'|\"[^\"$`\\\n]*\")"
 _HEREDOC_DELIM = r"<<(?P<strip>-?)[ \t]*(?P<q>['\"])(?P<delim>[A-Za-z0-9_]+)(?P=q)"
@@ -844,7 +848,8 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return NO_MERGE
         if _encoded_command(words):
             return NO_COMPUTED  # FR-727 (g): encoded text the guard can't read
-        bash_test = shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
+        bash_test = (shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
+                     and not _BRACKET_REDEFINED.search(command))
         if bash_test and not plain and _bracket_runs_code(words):
             return NO_COMPUTED  # FR-727 (i): a Bash function named `[` can run `[ gh pr ${x}rge 5`
         if not plain and not bash_test and any(c in words[0] for c in "*?["):

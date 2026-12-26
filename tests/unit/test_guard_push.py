@@ -2984,6 +2984,18 @@ T727_BRACKET_FUNCTIONS = [
     "x=pu; [() { \"$@\"; }; [ eval \"gi''t $x'sh' origin main\"",
     "x=pu; [() { \"$@\"; }; [ sh -lc \"gi\\t $x'sh' origin main\"",
     "x=me; [() { \"$@\"; }; [ sh -lc \"g''h pr ${x}rge 5\"",
+    # /review-push cef2b32 (P2): names built by parameter expansion; any redefinition of `[` ends the exemption
+    "x=pu; [() { \"$@\"; }; [ ${g:-git} $x'sh' origin main",
+    "x=pu; [() { \"$@\"; }; [ g''it${IFS}$x'sh'${IFS}origin${IFS}main",
+    "x=pu; [() { \"$@\"; }; [ env -Sgit${IFS}$x'sh'${IFS}origin${IFS}main",
+    "x=pu; y=; [() { \"$@\"; }; [ gi${y}t $x'sh' origin main",
+    "x=pu; [() { \"$@\"; }; [ hub $x'sh' origin main",
+    "x=me; [() { \"$@\"; }; [ ${h:-gh} pr ${x}rge 5",
+    "x=pu; [ () { \"$@\"; }; [ ${g:-git} $x'sh' origin main",
+    "x=pu; eval '[() { \"$@\"; }'; [ ${g:-git} $x'sh' origin main",
+    "x=pu; shopt -s expand_aliases; alias [=command\n[ ${g:-git} $x'sh' origin main",
+    "x=pu; enable -n [; PATH=.:$PATH; [ ${g:-git} $x'sh' origin main",
+    "x=pu; . ./defs.sh; [ ${g:-git} $x'sh' origin main",
 ]
 
 
