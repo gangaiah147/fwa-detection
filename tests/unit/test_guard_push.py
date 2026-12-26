@@ -2970,6 +2970,26 @@ def test_ac_727_2_gh_title_mispaired_quotes_blocked(tmp_path: Path, tool: str, c
     assert guard(tmp_path, command, tool=tool) == 2
 
 
+# T727 /review-push e86fa11 (P2): Bash can define a function named `[` that runs its arguments, so a `[` or `[[`
+# command with a git token in a non-plain command stays NO_COMPUTED; only the glob check skips the test names.
+T727_BRACKET_FUNCTIONS = [
+    "x=pu; [() { \"$@\"; }; [ git $x'sh' origin main",
+    "x=pu; function [ { \"$@\"; }; [ git $x'sh' HEAD:main",
+    "x=pu\n[() { \"$@\"; }\n[ git $x'sh' origin main",
+    "x=me; [() { \"$@\"; }; [ gh pr ${x}rge 5",
+    "x=pu; [[() { \"$@\"; }; [[ git $x'sh' origin main",
+]
+
+
+@pytest.mark.parametrize("command", T727_BRACKET_FUNCTIONS)
+def test_ac_727_2_bash_bracket_function_still_computed(tmp_path: Path, command: str) -> None:
+    """AC-727-2 / FR-727 (i) negative: a Bash `[` or `[[` command whose words hold a git or gh token, in a command
+    that is not plain, is blocked with a marker (a function named `[` runs its arguments)."""
+    write_marker(tmp_path)
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is not None
+    assert guard(tmp_path, command) == 2
+
+
 # T727 review round 1 (P1): in PowerShell `[ Type ]::Method()` is a .NET call, not a test, so the `[` exemption
 # is Bash only. These were NO_COMPUTED before T727 and must stay so.
 T727_PS_TYPE_LITERALS = [

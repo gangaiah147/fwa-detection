@@ -80,7 +80,7 @@ _GLOB_CHARS = "*?[{"
 _ENCODED_FLAG = "-encodedcommand"  # pwsh -EncodedCommand and its prefixes, such as -e, -enc
 # FR-727 (h): in a command that is not plain, these may carry a git word; any other command with one is blocked
 _READ_ONLY_COMMANDS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "ls", "dir", "cat", "type", "head", "tail",
-                       "wc", "find", "test", "[", "[[", "which", "whereis", "file", "stat", "uniq", "cut",
+                       "wc", "find", "test", "which", "whereis", "file", "stat", "uniq", "cut",
                        "mkdir", "md", "cd", "select-string", "sls", "get-command", "gcm", "get-childitem", "gci",
                        "get-content", "gc", "get-item", "gi", "test-path", "resolve-path", "write-output",
                        "write-host", "set-location", "sl"}
@@ -98,7 +98,8 @@ _REPO_OPTIONS = ("-C", "--git-dir", "--work-tree")
 _CONFIG_OPTION = re.compile(r"(?<![\w-])(?:-c|--config-env)(?![\w-])")
 _NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 # FR-727 (i): data the shell can't run, in three exact forms
-_TEST_COMMANDS = {"[", "[["}  # in Bash a test, not a glob in a command name
+# In Bash a test, not a glob in a command name. Not read-only under (h): Bash can define a function named `[`.
+_TEST_COMMANDS = {"[", "[["}
 _CURLY = "‘’‚‛“”„"  # PowerShell ends a quoted string at any of these
 _HEREDOC_PATH = r"(?P<path>[A-Za-z0-9_./:~+-]+|'[^'$`\\\n]*'|\"[^\"$`\\\n]*\")"
 _HEREDOC_DELIM = r"<<(?P<strip>-?)[ \t]*(?P<q>['\"])(?P<delim>[A-Za-z0-9_]+)(?P=q)"
@@ -832,6 +833,9 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if _encoded_command(words):
             return NO_COMPUTED  # FR-727 (g): encoded text the guard can't read
         bash_test = shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
+        if bash_test and not plain and any(_name(t.strip("{}()")) in ("git", "gh")
+                                           for word in words[1:] for t in _tokens(word)):
+            return NO_COMPUTED  # FR-727 (i): a Bash function named `[` can run `[ gh pr ${x}rge 5`
         if not plain and not bash_test and any(c in words[0] for c in "*?["):
             return NO_COMPUTED  # FR-727 (h): a glob in a command name, such as gi?-push (not the Bash test `[`)
         if strict and _hidden_push_or_merge(words):
