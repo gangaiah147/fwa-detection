@@ -1,0 +1,10 @@
+# Rendered by Argo CD (spec 003, FR-331). The GitOps Agent changes only newTag, through a pull request (FR-322).
+# Tags are sha-<7-char commit>, pushed by CI on main (FR-313). Rollback: a PR that sets the previous tag (FR-327).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - k8s.yaml
+images:
+  - name: fwa-agent
+    newName: ghcr.io/gangaiah147/fwa-detection
+    newTag: pending-first-build  # replaced by the first GitOps PR after CI pushes an image

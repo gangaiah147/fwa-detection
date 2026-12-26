@@ -371,7 +371,7 @@ def seed_sweep(config) -> list[SweepRun]:
         reference = generate.build_reference(settings)
         try:
             lines, labels = generate.generate_claims(reference, config, settings)
-        except Exception as exc:  # recorded so the sweep reports every failing seed, not just the first
+        except Exception as exc:  # noqa: BLE001 - recorded so the sweep reports every failing seed, not just the first
             runs.append(SweepRun(s, reference, [], {}, f"{type(exc).__name__}: {exc}"))
             continue
         scheme = {(lab["claim_id"], lab["line_no"]): lab["scheme"] for lab in labels}

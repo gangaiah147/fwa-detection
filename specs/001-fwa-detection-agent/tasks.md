@@ -72,7 +72,7 @@ Each rule task covers its own ACs plus AC-003-1, AC-003-2, AC-003-3 and AC-003-5
 ## Phase 8: Delivery (Day 9)
 - [~] T070 `/upload`, `/results`, `/queue` endpoints and dashboard upload (US-01, US-02; [contracts/openapi.yaml](contracts/openapi.yaml)) (API endpoints done; dashboard upload open)
 - [~] T071 Investigator decision workflow `/decisions` (US-04; FR-011; AC-011-1 to AC-011-5)
-- [ ] T072 Dockerfile; CI blocks merge when tests, lint or evals fail (NFR-005) (Dockerfile and deploy/k8s.yaml done; CI gate open)
+- [ ] T072 Dockerfile; CI blocks merge when tests, lint or evals fail (NFR-005) (Dockerfile and deploy/k8s.yaml done; CI gate for tests, lint and image in `.github/workflows/ci.yml`, spec 003 T302; eval gate open, spec 003 T313)
 
 ## Dependencies
 
