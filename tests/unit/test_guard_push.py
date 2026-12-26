@@ -2996,7 +2996,30 @@ T727_BRACKET_FUNCTIONS = [
     "x=pu; shopt -s expand_aliases; alias [=command\n[ ${g:-git} $x'sh' origin main",
     "x=pu; enable -n [; PATH=.:$PATH; [ ${g:-git} $x'sh' origin main",
     "x=pu; . ./defs.sh; [ ${g:-git} $x'sh' origin main",
+    # /review-push 88277aa (P2): quoted, escaped or line-continued redefinitions; now every simple command on the
+    # line must be a test or a safe name for the `[` exemption to apply
+    "x=pu; ev''al '[(' ') { \"$@\"; }'; [ ${g:-git} $x'sh' origin main",
+    "x=pu; builtin ev''al '[(' ') { \"$@\"; }'; [ ${g:-git} $x'sh' origin main",
+    "x=pu; $'\\x65val' $'[(\\x29 { \"$@\"; }'; [ ${g:-git} $x'sh' origin main",
+    "x=pu; [(\\\n) { \"$@\"; }; [ ${g:-git} $x'sh' origin main",
+    "x=pu; [ (\\\n) { \"$@\"; }; [ ${g:-git} $x'sh' origin main",
+    "x=pu; sou''rce ./defs.sh; [ ${g:-git} $x'sh' origin main",
+    "x=pu; '.' ./defs.sh; [ ${g:-git} $x'sh' origin main",
+    "x=pu; ena''ble -n [; PATH+=:.; [ ${g:-git} $x'sh' origin main",
+    "x=me; ev''al '[(' ') { \"$@\"; }'; [ ${h:-gh} pr ${x}rge 5",
+    # a command substitution that is not arithmetic (`$( (...) )` spelled `$((...) )`) is still read as commands
+    "x=pu; y=$((ev''al '[(' ') { \"$@\"; }') ); [ ${g:-git} $x'sh' origin main",
+    "x=pu; y=$(( $(ev''al '[(' ') { \"$@\"; }') )); [ ${g:-git} $x'sh' origin main",
 ]
+
+
+def test_ac_727_2_build_agent_health_loop_allowed(tmp_path: Path) -> None:
+    """AC-727-2 / FR-727 (i): the Build Agent's health check (docker, curl, echo, sleep, date and a `[` test, with
+    substitutions) is allowed; it is the false positive T727 fixes."""
+    command = ("start=$(date +%s); docker run -d --name fwa-build-agent -p 18000:8000 fwa-agent:local-x; "
+               "while [ $(( $(date +%s) - start )) -lt 30 ]; do if body=$(curl -fsS http://localhost:18000/health); "
+               "then echo \"$body\"; break; fi; sleep 0.2; done")
+    assert guard_push.check(command, HEAD_SHA, tmp_path, FEATURE_BRANCH, shell="Bash") is None
 
 
 @pytest.mark.parametrize("command", T727_BRACKET_FUNCTIONS)

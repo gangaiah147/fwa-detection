@@ -104,6 +104,10 @@ _TEST_COMMANDS = {"[", "[["}
 # definition `name()` or `function name`, an alias, eval, source or `.`, enable (turns a builtin off) or a PATH change
 _BRACKET_REDEFINED = re.compile(r"\(\s*\)|(?<![\w-])(?:function|alias|eval|source|enable)(?![\w-])"
                                 r"|(?:^|[\s;&|(){}])\.[ \t]|PATH=", re.IGNORECASE)
+# FR-727 (i): the `[` exemption needs every simple command on the line (as the lexer decodes them) to be a test, a
+# keyword or one of these names, none of which can define a function, alias or builtin, or run a string as code
+_BRACKET_SAFE = {"date", "sleep", "curl", "echo", "printf", "true", "false", "test", "break", "continue", "docker",
+                 "cat", "grep", "wc", "head", "tail", "fi", "done", "for", ":"}
 _CURLY = "‘’‚‛“”„"  # PowerShell ends a quoted string at any of these
 _HEREDOC_PATH = r"(?P<path>[A-Za-z0-9_./:~+-]+|'[^'$`\\\n]*'|\"[^\"$`\\\n]*\")"
 _HEREDOC_DELIM = r"<<(?P<strip>-?)[ \t]*(?P<q>['\"])(?P<delim>[A-Za-z0-9_]+)(?P=q)"
@@ -784,6 +788,43 @@ def _computed_git(words: list[str], name: str, plain: bool) -> bool:
                for word in words)
 
 
+def _brackets_are_tests(command: str) -> bool:
+    """FR-727 (i): `[` and `[[` on this Bash line can only be the test builtins. Every simple command, as the lexer
+    decodes it (quotes, `$'...'` and line continuations removed, wrappers such as `builtin` unwrapped, `bash -c` and
+    `$(...)` scripts expanded), is a test or a name in _BRACKET_SAFE; a function body such as `{ "$@"; }` is not.
+    The raw-text pattern is a second layer."""
+    if _BRACKET_REDEFINED.search(command):
+        return False
+    try:
+        commands = _simple_commands(_arithmetic_as_colon(command))
+    except _Unparsable:
+        return False
+    return all(words[0] in _TEST_COMMANDS or _name(words[0]) in _BRACKET_SAFE for words in commands)
+
+
+def _arithmetic_as_colon(text: str) -> str:
+    """Rewrite each Bash arithmetic `$(( expr ))` as `$(: expr )` for the safety check: Bash evaluates it as
+    arithmetic, not as a command, when the `(` after `$(` closes right before the final `)`. Nested `$(...)` stay
+    and are read as commands. An expression with a quote, backtick or backslash is left alone (fails closed)."""
+    out, i = [], 0
+    while (k := text.find("$((", i)) != -1:
+        depth, end = 0, None
+        for j in range(k + 2, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            if depth == 0:
+                end = j
+                break
+        body = text[k + 3:end] if end is not None else ""
+        if end is not None and text[end + 1:end + 2] == ")" and not any(c in body for c in "'\"`\\"):
+            out.append(text[i:k] + "$(: " + body + ")")
+            i = end + 2
+        else:
+            out.append(text[i:k + 3])
+            i = k + 3
+    out.append(text[i:])
+    return "".join(out)
+
+
 def _bracket_runs_code(words: list[str]) -> bool:
     """FR-727 (i): a Bash `[`/`[[` command that a function named `[` could turn into git or gh. Its words hold a
     git or gh token once quotes and backslashes are removed (`gi''t`), or a word holds whitespace (a script such as
@@ -835,6 +876,7 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return reason
     needs_review = False
     moved = False
+    bracket_ok = shell == "Bash" and _brackets_are_tests(command)
     for words in commands:
         if words == [_QUOTED_CODE]:
             return NO_COMPUTED
@@ -848,8 +890,7 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
             return NO_MERGE
         if _encoded_command(words):
             return NO_COMPUTED  # FR-727 (g): encoded text the guard can't read
-        bash_test = (shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
-                     and not _BRACKET_REDEFINED.search(command))
+        bash_test = bracket_ok and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
         if bash_test and not plain and _bracket_runs_code(words):
             return NO_COMPUTED  # FR-727 (i): a Bash function named `[` can run `[ gh pr ${x}rge 5`
         if not plain and not bash_test and any(c in words[0] for c in "*?["):
