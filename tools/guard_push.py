@@ -780,6 +780,18 @@ def _computed_git(words: list[str], name: str, plain: bool) -> bool:
                for word in words)
 
 
+def _bracket_runs_code(words: list[str]) -> bool:
+    """FR-727 (i): a Bash `[`/`[[` command that a function named `[` could turn into git or gh. Its words hold a
+    git or gh token once quotes and backslashes are removed (`gi''t`), or a word holds whitespace (a script such as
+    `sh -lc "..."`). A test of a substitution's output reads as the placeholder `$(...)`, with neither."""
+    for word in words[1:]:
+        if any(c.isspace() for c in word):
+            return True
+        if any(_name(t.strip("{}()")) in ("git", "gh") for t in _tokens(word.translate(_NORMALIZE))):
+            return True
+    return False
+
+
 def _alone(command: str, powershell: bool) -> bool:
     """FR-728: the command is one simple command, written as git (no wrapper, assignment or other command)."""
     top, nested = _Lexer(command, powershell).run()
@@ -833,8 +845,7 @@ def check(command: str, head_sha: str | None, root: Path, current_branch: str | 
         if _encoded_command(words):
             return NO_COMPUTED  # FR-727 (g): encoded text the guard can't read
         bash_test = shell == "Bash" and words[0] in _TEST_COMMANDS  # PowerShell `[ Type ]::Method()` runs code
-        if bash_test and not plain and any(_name(t.strip("{}()")) in ("git", "gh")
-                                           for word in words[1:] for t in _tokens(word)):
+        if bash_test and not plain and _bracket_runs_code(words):
             return NO_COMPUTED  # FR-727 (i): a Bash function named `[` can run `[ gh pr ${x}rge 5`
         if not plain and not bash_test and any(c in words[0] for c in "*?["):
             return NO_COMPUTED  # FR-727 (h): a glob in a command name, such as gi?-push (not the Bash test `[`)

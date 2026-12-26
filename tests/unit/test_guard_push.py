@@ -2978,6 +2978,12 @@ T727_BRACKET_FUNCTIONS = [
     "x=pu\n[() { \"$@\"; }\n[ git $x'sh' origin main",
     "x=me; [() { \"$@\"; }; [ gh pr ${x}rge 5",
     "x=pu; [[() { \"$@\"; }; [[ git $x'sh' origin main",
+    # /review-push 88f6aaf (P2): a quoted script word keeps its inner quotes, so git or gh is split by them
+    "x=pu; [() { \"$@\"; }; [ sh -lc \"gi''t $x'sh' origin main\"",
+    "x=pu; [() { \"$@\"; }; [ bash -lc \"gi''t $x'sh' origin main\"",
+    "x=pu; [() { \"$@\"; }; [ eval \"gi''t $x'sh' origin main\"",
+    "x=pu; [() { \"$@\"; }; [ sh -lc \"gi\\t $x'sh' origin main\"",
+    "x=me; [() { \"$@\"; }; [ sh -lc \"g''h pr ${x}rge 5\"",
 ]
 
 
